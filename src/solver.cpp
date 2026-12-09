@@ -1223,15 +1223,13 @@ Solution Book::price_resize(int i, std::int64_t quantity) {
     return s;
 }
 
-Portfolio Book::after(const OptionLeg& order) const {
-    Portfolio q = p_;
-    auto same_series = [&](const OptionLeg& l) {
-        const Option &a = l.option, &b = order.option;
-        return a.underlying == b.underlying && a.type == b.type && a.strike == b.strike && a.expiry == b.expiry &&
-               a.style == b.style && a.listing == b.listing && a.deliverable == b.deliverable &&
-               a.product == b.product;
-    };
-    auto it = std::find_if(q.options.begin(), q.options.end(), same_series);
+namespace {
+
+// q after the order fills: a held series changes size and takes the order's mark (and
+// goes when it reaches 0); a new series is appended.
+Portfolio apply_order(Portfolio q, const OptionLeg& order) {
+    auto it = std::find_if(q.options.begin(), q.options.end(),
+                           [&](const OptionLeg& l) { return same_series(l.option, order.option); });
     if (it == q.options.end()) {
         if (order.quantity != 0) q.options.push_back(order);
     } else {
@@ -1242,12 +1240,17 @@ Portfolio Book::after(const OptionLeg& order) const {
     return q;
 }
 
-Portfolio Book::after_stock(std::int64_t shares) const {
-    Portfolio q = p_;
+Portfolio apply_stock(Portfolio q, std::int64_t shares) {
     if (q.stock.shares == 0) q.stock.price = q.market.underlying;
     q.stock.shares += shares;
     return q;
 }
+
+}  // namespace
+
+Portfolio Book::after(const OptionLeg& order) const { return apply_order(p_, order); }
+
+Portfolio Book::after_stock(std::int64_t shares) const { return apply_stock(p_, shares); }
 
 Book::Trial Book::price(Portfolio q) {
     Trial t;
@@ -1374,24 +1377,24 @@ Solution Book::run(const Portfolio& q, const Model& m, DualSimplex* simplex, con
 // The book's pairing carried over to the book after the order, priced by the checker:
 // added lots stay standalone; removed lots come out of the position's standalone lots
 // first, then out of the structures that use it, each broken up into standalone legs.
-Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
+Solution Book::carry(const OptionLeg& order, const Portfolio& q, const Portfolio& p0, const Solution& s0) const {
     const std::int64_t lots = model_->lots_per_contract;
-    const int n = static_cast<int>(p_.options.size());
-    int i = n;  // the order's position in p_, or n for a new series
+    const int n = static_cast<int>(p0.options.size());
+    int i = n;  // the order's position in p0, or n for a new series
     for (int k = 0; k < n; ++k)
-        if (same_series(p_.options[k].option, order.option)) i = k;
-    const std::int64_t before = i < n ? std::llabs(p_.options[i].quantity) * lots : 0;
-    const std::int64_t q_after = i < n ? p_.options[i].quantity + order.quantity : order.quantity;
-    const bool flip = i < n && q_after != 0 && (q_after > 0) != (p_.options[i].quantity > 0);
+        if (same_series(p0.options[k].option, order.option)) i = k;
+    const std::int64_t before = i < n ? std::llabs(p0.options[i].quantity) * lots : 0;
+    const std::int64_t q_after = i < n ? p0.options[i].quantity + order.quantity : order.quantity;
+    const bool flip = i < n && q_after != 0 && (q_after > 0) != (p0.options[i].quantity > 0);
     std::int64_t remove = flip ? before : std::max<std::int64_t>(0, before - std::llabs(q_after) * lots);
     const std::int64_t add = flip ? std::llabs(q_after) * lots : std::max<std::int64_t>(0, std::llabs(q_after) * lots - before);
 
     // O(1) incremental path when adding lots without changing an existing mark or removing
     // any paired lots: only that position's residual requirement changes.
-    if (remove == 0 && (i == n || order.value == p_.options[i].value) &&
-        (p_.options.empty() || order.option.underlying == p_.options.front().option.underlying) &&
+    if (remove == 0 && (i == n || order.value == p0.options[i].value) &&
+        (p0.options.empty() || order.option.underlying == p0.options.front().option.underlying) &&
         (order.quantity >= 0 || order.option.listing == Listing::listed)) {
-        Solution s = s_;
+        Solution s = s0;
         if (add > 0) {
             Residual* found = nullptr;
             for (auto& res : s.residuals)
@@ -1413,7 +1416,7 @@ Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
         return s;
     }
 
-    Solution s = s_;
+    Solution s = s0;
     std::vector<std::int64_t> standalone(n + 1, 0);
     std::int64_t standalone_stock = 0;
     for (const auto& r : s.residuals) {
@@ -1432,7 +1435,7 @@ Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
         if (st.kind != StructureKind::spread) return false;
         auto self = std::find_if(st.legs.begin(), st.legs.end(), [&](const StructureLeg& l) { return l.position == i; });
         const std::int64_t take = std::min(remove, self->quantity);
-        const OptionLeg& o = p_.options[i];
+        const OptionLeg& o = p0.options[i];
         const std::int64_t unit = std::llabs(lot_leg(o, 1, lots).units());
         std::int64_t need = take * unit;
         std::vector<StructureLeg> legs = st.legs;
@@ -1440,16 +1443,16 @@ Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
         legs[self - st.legs.begin()].quantity -= take;
         std::vector<int> other;
         for (int k = 0; k < static_cast<int>(legs.size()); ++k) {
-            const OptionLeg& c = p_.options[legs[k].position];
+            const OptionLeg& c = p0.options[legs[k].position];
             if (legs[k].position != i && c.option.type == o.option.type && (c.quantity > 0) != (o.quantity > 0)) other.push_back(k);
         }
         std::sort(other.begin(), other.end(), [&](int a, int b) {
-            const Date ea = p_.options[legs[a].position].option.expiry, eb = p_.options[legs[b].position].option.expiry;
+            const Date ea = p0.options[legs[a].position].option.expiry, eb = p0.options[legs[b].position].option.expiry;
             return o.quantity < 0 ? ea < eb : ea > eb;
         });
         for (int k : other) {
             if (need == 0) break;
-            const std::int64_t u = std::llabs(lot_leg(p_.options[legs[k].position], 1, lots).units());
+            const std::int64_t u = std::llabs(lot_leg(p0.options[legs[k].position], 1, lots).units());
             if (need % u != 0) continue;
             const std::int64_t lots_here = std::min(legs[k].quantity, need / u);
             legs[k].quantity -= lots_here;
@@ -1459,7 +1462,7 @@ Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
         if (need != 0) return false;
         std::erase_if(legs, [](const StructureLeg& l) { return l.quantity == 0; });
         std::vector<OptionLeg> ol;
-        for (const auto& l : legs) ol.push_back(lot_leg(p_.options[l.position], l.quantity, lots));
+        for (const auto& l : legs) ol.push_back(lot_leg(p0.options[l.position], l.quantity, lots));
         if (legs.empty() || !spread_validity(ol, r_).ok) return false;
         st.legs = std::move(legs);
         for (auto [k, q] : freed) standalone[k] += q;
@@ -1528,7 +1531,7 @@ Money Book::carry_upper(const OptionLeg& order) const {
             return s_.total - residual_cost_[i] + separate({lot_leg(order, new_lots, lots)}, p_.market, r_).total();
         }
     }
-    return carry(order, after(order)).total;
+    return carry(order, after(order), p_, s_).total;
 }
 
 std::optional<double> Book::fast_lower_bound(const OptionLeg& order) const {
@@ -1649,7 +1652,7 @@ Solution Book::evaluate(const OptionLeg& order) {
     // takes it as a cutoff and falls back on it past its pivot budget (bounds() needs only
     // the relaxation and skips it).
     std::optional<Solution> carried;
-    if (!lp_only_) carried = carry(order, after(order));
+    if (!lp_only_) carried = carry(order, after(order), p_, s_);
     struct Clear {
         const Solution*& c;
         ~Clear() { c = nullptr; }
@@ -1687,5 +1690,114 @@ void Book::fill(const OptionLeg& order) { reset(after(order)); }
 void Book::fill_stock(std::int64_t shares) { reset(after_stock(shares)); }
 
 Solution Book::canonical_what_if(const OptionLeg& order) const { return solve(after(order), r_, o_); }
+
+namespace {
+
+Order net(const Order& order) {
+    Order n;
+    n.stock_shares = order.stock_shares;
+    for (const auto& l : order.options) {
+        auto it = std::find_if(n.options.begin(), n.options.end(),
+                               [&](const OptionLeg& m) { return same_series(m.option, l.option); });
+        if (it == n.options.end()) {
+            n.options.push_back(l);
+        } else {
+            it->quantity += l.quantity;
+            it->value = l.value;
+        }
+    }
+    std::erase_if(n.options, [](const OptionLeg& l) { return l.quantity == 0; });
+    return n;
+}
+
+bool single(const Order& n) { return n.stock_shares == 0 && n.options.size() == 1; }
+
+}  // namespace
+
+Portfolio Book::after(const Order& order) const {
+    Portfolio q = p_;
+    for (const auto& l : order.options) q = apply_order(std::move(q), l);
+    if (order.stock_shares != 0) q = apply_stock(std::move(q), order.stock_shares);
+    return q;
+}
+
+// Carried leg by leg, each from the previous leg's portfolio and pairing, so positions
+// line up with after(order). Stock is not carried.
+std::optional<Solution> Book::carry(const Order& order) const {
+    if (order.stock_shares != 0) return std::nullopt;
+    Portfolio p = p_;
+    Solution s = s_;
+    for (const auto& l : order.options) {
+        Portfolio q = apply_order(p, l);
+        s = carry(l, q, p, s);
+        p = std::move(q);
+    }
+    return s;
+}
+
+Solution Book::evaluate(const Order& order) {
+    std::optional<Solution> carried;
+    if (!lp_only_) carried = carry(order);
+    struct Clear {
+        const Solution*& c;
+        ~Clear() { c = nullptr; }
+    } clear{carried_};
+    carried_ = carried ? &*carried : nullptr;
+    Trial t = price(after(order));
+    if (t.shape_kept) restore_bounds();
+    return std::move(t.solution);
+}
+
+Solution Book::what_if(const Order& order) {
+    const Order n = net(order);
+    if (single(n)) return what_if(n.options.front());
+    if (n.options.empty()) return n.stock_shares == 0 ? s_ : what_if_stock(n.stock_shares);
+    return evaluate(n);
+}
+
+Book::OrderBounds Book::bounds(const Order& order) {
+    const Order n = net(order);
+    if (single(n)) return bounds(n.options.front());
+    OrderBounds b;
+    if (auto c = carry(n)) {
+        b.upper = c->total;
+    } else {
+        const Portfolio q = after(n);
+        for (const auto& l : q.options) b.upper += separate({l}, q.market, r_).total();
+        if (q.stock.shares != 0) b.upper += stock(q.stock, r_).total();
+    }
+    lp_only_ = true;
+    try {
+        b.lower = evaluate(n).lp_bound;
+    } catch (...) {
+        lp_only_ = false;
+        throw;
+    }
+    lp_only_ = false;
+    return b;
+}
+
+bool Book::fits(const Order& order, Money limit) {
+    const Order n = net(order);
+    if (single(n)) return fits(n.options.front(), limit);
+    const OrderBounds b = bounds(n);
+    if (b.upper <= limit) return true;
+    if (b.lower > static_cast<double>(limit.micros()) / Money::per_dollar * (1 + 1e-9)) return false;
+    return what_if(n).total <= limit;
+}
+
+Solution Book::canonical_what_if(const Order& order) const { return solve(after(net(order)), r_, o_); }
+
+void Book::fill(const Order& order) { reset(after(net(order))); }
+
+void Book::update_marks(const Market& market, const std::vector<OptionLeg>& marks) {
+    Portfolio q = p_;
+    q.market = market;
+    for (const auto& m : marks)
+        for (auto& l : q.options)
+            if (same_series(l.option, m.option)) l.value = m.value;
+    if (q.stock.shares != 0) q.stock.price = market.underlying;
+    reset(std::move(q));
+}
 
 }  // namespace pairing

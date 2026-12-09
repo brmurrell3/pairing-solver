@@ -191,7 +191,9 @@ void orders_table(const RuleSet& r) {
               << "One market-maker book per size, held in a `Book` and solved once with the defaults (`rel_gap` 1%, 3,000 "
                  "nodes). Each order is priced from the book's optimum with `Book::what_if`. A resize adds or removes 1 to 10 "
                  "contracts of a held series without closing it; a new series is a series the book does not hold; a close "
-                 "sells or buys back a whole position. Against cold is the order's total less a cold `solve()` of the book "
+                 "sells or buys back a whole position. The last three are orders of several legs (`Book::what_if(Order)`): four held "
+                 "series resized together; a roll, closing a series and opening the same size half a strike step up; and "
+                 "an iron condor of four series the book does not hold. Against cold is the order's total less a cold `solve()` of the book "
                  "after the order, relative to it, over the first 20 orders of each kind (10 at 5,000 series). Bounds is `Book::bounds`, "
                  "a lower bound from the warm continuous relaxation and an upper bound from the book's pairing carried "
                  "over; its band is (upper - lower) / upper.\n\n"
@@ -208,16 +210,50 @@ void orders_table(const RuleSet& r) {
         const double book_s = seconds_since(t0);
         std::mt19937_64 orders(9'000 + n);
         const int few = n == 5000 ? 30 : n == 1000 ? 20 : 50;
-        const int count[] = {n == 5000 ? 30 : 200, few, few};
+        const int count[] = {n == 5000 ? 30 : 200, few, few, few, few, few};
         const int cold_count = n == 5000 ? 10 : 20;  // a cold 5,000-series solve takes about 2 s
-        const char* names[] = {"resize", "new series", "close"};
-        for (int kind = 0; kind < 3; ++kind) {
+        const char* names[] = {"resize", "new series", "close", "4 resizes", "roll", "new condor"};
+        for (int kind = 0; kind < 6; ++kind) {
             Stats t, diff, bt, band;
             for (int k = 0; k < count[kind]; ++k) {
                 const int i = gen::uniform_int(orders, 0, static_cast<int>(p.options.size()) - 1);
                 OptionLeg order = p.options[i];
                 Portfolio after = p;
-                if (kind == 0) {
+                Order package;
+                if (kind == 3) {
+                    // Four held series resized together, without closing or flipping any.
+                    for (int l = 0; l < 4; ++l) {
+                        const int j = l == 0 ? i : gen::uniform_int(orders, 0, static_cast<int>(p.options.size()) - 1);
+                        OptionLeg leg = p.options[j];
+                        const std::int64_t q = after.options[j].quantity;
+                        std::int64_t d = gen::uniform_int(orders, 1, 10) * (gen::uniform_01(orders) < 0.5 ? 1 : -1);
+                        if ((q > 0) != (q + d > 0) || q + d == 0) d = -d;
+                        leg.quantity = d;
+                        after.options[j].quantity += d;
+                        package.options.push_back(leg);
+                    }
+                } else if (kind == 4) {
+                    // Close a series and reopen the same size half a strike step up.
+                    OptionLeg close = order, open = order;
+                    close.quantity = -order.quantity;
+                    open.option.strike = open.option.strike + Money::from_micros(5'000);
+                    package.options = {close, open};
+                    after.options[i] = open;
+                } else if (kind == 5) {
+                    // An iron condor in four series the book does not hold, around a held strike.
+                    const std::int64_t q = gen::uniform_int(orders, 1, 10) * (gen::uniform_01(orders) < 0.5 ? 1 : -1);
+                    const Money k0 = order.option.strike + Money::from_micros(5'000);
+                    const double offsets[] = {-4, -2, 2, 4};
+                    const std::int64_t signs[] = {1, -1, -1, 1};
+                    for (int l = 0; l < 4; ++l) {
+                        OptionLeg leg = order;
+                        leg.option.type = l < 2 ? OptionType::put : OptionType::call;
+                        leg.option.strike = k0 + Money::dollars(offsets[l]);
+                        leg.quantity = signs[l] * q;
+                        package.options.push_back(leg);
+                        after.options.push_back(leg);
+                    }
+                } else if (kind == 0) {
                     const std::int64_t q = order.quantity;
                     std::int64_t d = gen::uniform_int(orders, 1, 10) * (gen::uniform_01(orders) < 0.5 ? 1 : -1);
                     if ((q > 0) != (q + d > 0) || q + d == 0) d = -d;
@@ -233,10 +269,10 @@ void orders_table(const RuleSet& r) {
                     after.options.erase(after.options.begin() + i);
                 }
                 t0 = std::chrono::steady_clock::now();
-                Solution w = book.what_if(order);
+                Solution w = kind >= 3 ? book.what_if(package) : book.what_if(order);
                 t.add(seconds_since(t0));
                 t0 = std::chrono::steady_clock::now();
-                const Book::OrderBounds b = book.bounds(order);
+                const Book::OrderBounds b = kind >= 3 ? book.bounds(package) : book.bounds(order);
                 bt.add(seconds_since(t0));
                 band.add((dollars(b.upper) - b.lower) / dollars(b.upper));
                 if (k < cold_count) {

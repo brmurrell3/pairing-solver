@@ -210,6 +210,14 @@ struct Model {
 
 Model build_model(const Portfolio& p, const RuleSet& r, const SolveOptions& o = {});
 
+// An order of several legs that fill together, such as a spread, a roll or an option with
+// its stock hedge. Each option leg is as in Book::what_if(OptionLeg); legs on the same series
+// are netted, the last one's mark kept.
+struct Order {
+    std::vector<OptionLeg> options;
+    std::int64_t stock_shares = 0;  // bought, negative sold
+};
+
 // A pre-trade check: one subproblem kept solved between orders, so pricing an order starts
 // from the book's optimum instead of from scratch (docs/plan.md, "Pre-trade check"). An
 // order that changes the size of a series the book holds, without closing it or turning it
@@ -261,6 +269,22 @@ public:
     void fill(const OptionLeg& order);
     void fill_stock(std::int64_t shares);
 
+    // The same for an order of several legs, priced as one change. A one-leg order takes the
+    // one-leg paths. Otherwise the legs are applied together: if only sizes change, the book's
+    // own simplex re-solves with new bounds; else a new model starts from the book's basis.
+    // Without stock, the book's pairing carried over each leg in turn is the search's cutoff
+    // and the upper bound; with stock, the upper bound is every position standalone.
+    Solution what_if(const Order& order);
+    OrderBounds bounds(const Order& order);
+    bool fits(const Order& order, Money limit);
+    Solution canonical_what_if(const Order& order) const;
+    void fill(const Order& order);
+
+    // New marks: market (the underlying's price and the date) and, for each series in marks
+    // that the book holds, its value (quantities are ignored). The stock is marked at the
+    // underlying's price. The book is re-solved cold, as after a fill.
+    void update_marks(const Market& market, const std::vector<OptionLeg>& marks);
+
 private:
     struct Trial {
         Portfolio portfolio;
@@ -271,13 +295,17 @@ private:
     };
     Portfolio after(const OptionLeg& order) const;
     Portfolio after_stock(std::int64_t shares) const;
+    Portfolio after(const Order& order) const;
+    std::optional<Solution> carry(const Order& order) const;
+    Solution evaluate(const Order& order);
     Trial price(Portfolio q);
     Solution price_close(int position);
     Solution price_resize(int position, std::int64_t quantity);
     Solution evaluate(const OptionLeg& order);
     Solution run(const Portfolio& q, const Model& m, DualSimplex* simplex, const std::vector<double>* start,
                  std::vector<double>* x, const std::vector<double>* guide, const LpBasis& warm);
-    Solution carry(const OptionLeg& order, const Portfolio& q) const;
+    // The pairing s0 of p0 carried over the order to q (p0 after the order).
+    Solution carry(const OptionLeg& order, const Portfolio& q, const Portfolio& p0, const Solution& s0) const;
     Money carry_upper(const OptionLeg& order) const;
     std::optional<double> fast_lower_bound(const OptionLeg& order) const;
     bool lp_only_ = false;

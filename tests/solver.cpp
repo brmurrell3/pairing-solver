@@ -792,6 +792,90 @@ void batch_warm_start() {
     }
 }
 
+// Orders of several legs: rolls (close one series, open another), spreads, sign flips,
+// resizes, mark changes and stock hedges, against a cold exact solve of the result.
+void book_packages() {
+    std::mt19937_64 rng(5'240'000);
+    const ExpiryRule rules[] = {ExpiryRule::pairwise, ExpiryRule::nearest_long, ExpiryRule::same_expiry};
+    int checked = 0;
+    for (int k = 0; k < 120; ++k) {
+        gen::Shape shape;
+        shape.min_series = 4;
+        shape.max_series = 16;
+        shape.max_quantity = 10;
+        shape.adjusted = k % 4 == 0;
+        Portfolio p = gen::portfolio(rng, shape);
+        if (p.options.size() < 3) continue;
+        RuleSet rr = gen::rules(rng, rules[k % 3]);
+        Book book(p, rr, exact);
+        const Money before = book.solution().total;
+        const auto cur = book.portfolio().options;
+        auto pick = [&] { return cur[gen::uniform_int(rng, 0, static_cast<int>(cur.size()) - 1)]; };
+        for (int t = 0; t < 5; ++t) {
+            Order order;
+            const int legs = gen::uniform_int(rng, 2, 4);
+            for (int l = 0; l < legs; ++l) {
+                OptionLeg leg = pick();
+                switch (gen::uniform_int(rng, 0, 4)) {
+                    case 0:  // resize, same side
+                        leg.quantity = (leg.quantity > 0 ? 1 : -1) * gen::uniform_int(rng, 1, 4);
+                        break;
+                    case 1:  // close
+                        leg.quantity = -leg.quantity;
+                        break;
+                    case 2:  // flip to the other side
+                        leg.quantity = -leg.quantity + (leg.quantity > 0 ? -1 : 1) * gen::uniform_int(rng, 1, 3);
+                        break;
+                    case 3:  // a new series next to a held one, long so OTC listings stay valid
+                        leg.option.strike = leg.option.strike + usd(0.5);
+                        leg.quantity = gen::uniform_int(rng, 1, 4);
+                        break;
+                    default:  // reduce, with a new mark
+                        if (std::llabs(leg.quantity) < 2) continue;
+                        leg.quantity = leg.quantity > 0 ? -1 : 1;
+                        leg.value = leg.value + usd(0.05);
+                }
+                if (leg.quantity < 0 && leg.option.listing != Listing::listed) continue;
+                order.options.push_back(leg);
+            }
+            if (t == 4 && p.stock.shares != 0) order.stock_shares = (gen::uniform_01(rng) < 0.5 ? 100 : -100);
+            const Solution cold = book.canonical_what_if(order);
+            const Solution w = book.what_if(order);
+            CHECK_EQ(w.total, cold.total);
+            CHECK_EQ(book.what_if(order).total, w.total);  // idempotent
+            CHECK_EQ(book.solution().total, before);       // the book is unchanged
+            const Book::OrderBounds b = book.bounds(order);
+            CHECK(b.lower <= dollars_of(cold.total) * (1 + 1e-9) + 1e-6);
+            CHECK(b.upper >= cold.total);
+            CHECK(book.fits(order, cold.total));
+            if (cold.total >= usd(0.01)) CHECK(!book.fits(order, cold.total - usd(0.01)));
+            ++checked;
+        }
+        // A fill re-solves cold: the same as a new Book on the resulting positions.
+        Order fill;
+        fill.options = {cur.front(), cur.back()};
+        fill.options[0].quantity = -fill.options[0].quantity;
+        fill.options[1].quantity = fill.options[1].quantity > 0 ? 1 : -1;
+        const Solution expect = book.canonical_what_if(fill);
+        book.fill(fill);
+        CHECK_EQ(book.solution().total, expect.total);
+        Book fresh(book.portfolio(), rr, exact);
+        CHECK_EQ(fresh.solution().total, book.solution().total);
+        // New marks: the same as a new Book on the re-marked positions.
+        Market m = book.portfolio().market;
+        m.underlying = m.underlying + usd(1);
+        std::vector<OptionLeg> marks = {book.portfolio().options.front()};
+        marks[0].value = marks[0].value + usd(0.10);
+        Portfolio remarked = book.portfolio();
+        remarked.market = m;
+        remarked.options.front().value = marks[0].value;
+        if (remarked.stock.shares != 0) remarked.stock.price = m.underlying;
+        book.update_marks(m, marks);
+        CHECK_EQ(book.solution().total, Book(remarked, rr, exact).solution().total);
+    }
+    CHECK(checked > 400);
+}
+
 }  // namespace
 
 int run_solver_tests() {
@@ -815,6 +899,7 @@ int run_solver_tests() {
     run("book_fast_paths", book_fast_paths);
     run("tight_gap_quality", tight_gap_quality);
     run("batch_warm_start", batch_warm_start);
+    run("book_packages", book_packages);
     ::check::context().clear();
     return groups;
 }
