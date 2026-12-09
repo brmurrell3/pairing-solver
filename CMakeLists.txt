@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(pairing_solver VERSION 1.2.0 LANGUAGES C CXX)
+project(pairing_solver VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -84,9 +84,10 @@ target_link_libraries(pairing_c_api_test PRIVATE pairing_c)
 target_compile_options(pairing_c_api_test PRIVATE ${PAIRING_WARNINGS})
 add_test(NAME c_api COMMAND pairing_c_api_test)
 
-# The ctypes wrapper (python/pairing_solver) over the shared library.
+# The ctypes wrapper (python/pairing_solver) over the shared library. Not in a sanitizer
+# build: an uninstrumented Python cannot load the instrumented library.
 find_package(Python3 3.9 COMPONENTS Interpreter)
-if(Python3_FOUND)
+if(Python3_FOUND AND NOT CMAKE_CXX_FLAGS MATCHES "sanitize")
   add_test(NAME python COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_python.py)
   set_tests_properties(python PROPERTIES ENVIRONMENT "PAIRING_LIB=$<TARGET_FILE:pairing_c>")
 endif()

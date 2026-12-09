@@ -1,6 +1,6 @@
 # Plan
 
-**Current status (2026-11-27):** Phases 0 to 3 done. Phase 4: the proofs, the integrality counterexamples, the dynamic program and the hardness results are written (proofs.md); what is still open is listed under Phase 4. Phase 5: the code is public, latest release v1.2.0. Phases 6 to 8 (pre-trade speed and determinism) done 2026-11-27: on the Mac, every order on a 1,000-series book prices in under 12 ms and the book solves cold in 29 ms; at 5,000 series orders take 25 to 53 ms median and the cold solve 2.0 s. Not built: the C interface of the language decision below (spec §3.4).
+**Current status (2026-12-09):** Phases 0 to 3 done. Phase 4: the proofs, the integrality counterexamples, the dynamic program and the hardness results are written (proofs.md); what is still open is listed under Phase 4. Phase 5: the code is public, latest release v1.3.0. Phases 6 to 10 (pre-trade speed, determinism, multi-leg orders, the C interface) done: on the Mac, a 1,000-series book solves cold in 24 ms and every one- or several-leg order benchmarked prices in at most 37 ms (p99 7 to 10 ms except rolls and new condors); at 5,000 series the cold solve takes 0.65 s and orders 21 to 56 ms median.
 
 ## Decisions
 
@@ -298,4 +298,45 @@ A cleanup pass before tagging, at the owner's request ("just looking for the lat
   - Python checks: `check_fixtures.py` (8/8), `check_structure.py` (0/3000 mismatches), `check_hardness.py --quick` (0.5 s), `check_approx_expiry.py` (all passed).
   - `docs/benchmarks.md` regenerated in full: 5,000-series cold solve `2.03 s` -> `665.18 ms`, `what_if` p99 `56.33 ms` (resize), `73.69 ms` (new series), `68.33 ms` (close, median `32.24 ms`); 1,000-series cold solve `28.96 ms` -> `24.24 ms`, `what_if` p99 `7.25–9.22 ms`.
 
+## Phase 10: an outside plan, checked and built (2026-12-09)
+
+The owner passed on an outside improvement plan ("do you agree? if so implement them all"; 2026-12-09) in five workstreams. Each claim was checked against the repositories before acting; what was built, changed or dropped is below. Agent's choices are marked.
+
+**Claims checked.**
+- *True:* Phase 9 was uncommitted in seven files; toml++ was used only by `src/model.cpp`; the HiGHS oracle hard-coded `mip_rel_gap = 0` while the solver ran at 1%, and the HiGHS table stopped at 100 series; the fixtures hold 61 worked examples (8 + 53); the C interface was decided on 2026-11-25 and never built; the proofs.md numbers the plan quotes (5,584.96 / 5,622.60) match.
+- *Reproduced:* the 100-series warm batch ran slower than cold (960 against 880 accounts a second, two runs).
+- *Not true:* "beats HiGHS by 22 to 277 times". With both stopping at 1% (below), the median speedup is 12 to 30 times up to 1,000 series and 1.7 times at 5,000. The 277 times compared the solver at 1% against HiGHS proving optimality.
+- *Mixed machines:* the plan's history of the 1,000-series solve (153 s, 30 s, 420 ms, 29 ms, 24 ms) mixes Linux and Mac runs and model versions, so it is not reused as a measurement.
+
+**Phase 9 landed.** Reviewed (the `fits`/`bounds` shortcuts use the root duals as a dual-feasible point, a valid lower bound by weak duality; the payoff and slope columns' widened bounds are implied bounds), then `ctest` 7 of 7 with HiGHS and the sanitizer build 5 of 5 before committing.
+
+**Warm batch.** A loaded basis started with unit dual steepest-edge weights. Profiling showed the same work per account in both passes, half the pivots warm, each costlier. Exact weights (one btran per row) cut the warm root from 81.5 to 73.4 pivots and make warm faster than cold at every size (100 series: 991 against 980 accounts a second). Only `solve()` computes them: in a `Book` they raised the 1,000-series new-series p99 from 7.3 to 9.6 ms. *Not built:* the plan's reusable batch context; the profile puts the time in pivots, not in building models. The batch test `batch_warm_start` checks warm against cold, exact, on 300 accounts.
+
+**HiGHS at a matched gap.** `oracle::highs` takes `mip_rel_gap` (default 0, so every differential test stays exact). `pairing_bench highs` now has two tables: both at 1% from 10 to 5,000 series, and HiGHS exact against the solver at 1% and 0.1% up to 100 series. *Dropped:* the plan's JSON export; the charts read docs/benchmarks.md, one source for both.
+
+**CI.** `PAIRING_WARNINGS_AS_ERRORS` (off locally, on in CI); a Linux AddressSanitizer and UndefinedBehaviorSanitizer job (`ctest -E highs`, about 6 minutes on the runner); a build without toml++.
+
+**Orders of several legs.** `Book::what_if`, `bounds`, `fits`, `canonical_what_if` and `fill` take an `Order` (option legs netted by series, plus stock). A one-leg order takes the one-leg paths. Otherwise the legs are applied together; if only sizes change the book's simplex re-solves with new bounds (the existing same-shape path, so no new resize path was needed), else a new model starts from the book's basis. Without stock, the book's pairing carried over each leg in turn is the cutoff and upper bound; with stock, the upper bound is every position standalone (*agent's choice*: carrying stock through covered structures was not worth the code). `update_marks` re-marks and re-solves cold, like a fill. *Not built:* the plan's optional spot price on an order; a mark change goes through `update_marks`. Test `book_packages`: 600 random orders of 2 to 4 legs (resizes, closes, flips, new series, new marks, stock) on 120 books, each equal to an exact cold solve, idempotent, inside its bounds, with `fits` exact to the cent; fills and new marks equal a new Book.
+
+**Skewed chain.** `books::skewed`: strikes $1 to $25 apart, 14 expirations to two years (four past nine months), a skewed volatility surface. Two 1,000-series books, American equity with stock and European index, join the pre-trade table. *Not added* to the savings table: its books are 1,000 series, where greedy against exact is the market-maker row's question again.
+
+**No toml++ needed.** Rule-file parsing moved to `src/rules_toml.cpp`; `PAIRING_ENABLE_TOML=OFF` builds the library with no dependency (no `parse_rules`, no tests). *Dropped:* `install()` and a CMake package config; releases are GitHub only, and `add_subdirectory` already works.
+
+**C interface, Python, command line.** `include/pairing/c_api.h` (C11): opaque rules, solution and book handles, flat structs in integer micro-dollars, a status on every call and a per-thread error message; the shared library `pairing_c`. `python/pairing_solver` wraps it with ctypes, standard library only, and is the command line (`python3 -m pairing_solver book.json`). *Changed:* the plan's C++ CLI with its own JSON and TOML parsing became the Python one, so there is one parser. Tests `c_api` (58 checks, compiled as C11) and `python` (the proofs.md iron condor to the cent, a roll through a Book, the command line, the error path) run in CTest. Maintenance cost: about 300 lines of C++ and 400 of Python, both under test.
+
+**Stress test.** `stress` in the `solver` suite: 60 books, 3,600 random steps of what_if, bounds, fill and update_marks with penny and zero marks, $10,000 strikes, 10,000-contract sizes, 10/50/100/150-share deliverables, both styles, LEAPS, OTC longs and closes down to an empty book. *Found a bug:* a warm-started root LP declared infeasible on a badly scaled model (a $10,000 put against 13,000-contract positions); the cold solve of the same positions was fine. A margin model always has a feasible point, so an infeasible root is now retried once from the slack basis, in branch-and-bound and in `bounds()`. *Changed:* a seeded test instead of libFuzzer, so it runs in the sanitizer job.
+
+**Results (2026-12-09, Mac, otherwise idle; docs/benchmarks.md).**
+
+| | 1,000 series | 5,000 series |
+|---|---|---|
+| Cold solve | 23.5 ms | 646 ms |
+| One-leg order: median / p99 | 3.5–5.5 / 7.3–9.0 ms | 26–56 / 57–75 ms |
+| Several-leg order: median / p99 | 5.6–7.4 / 10–37 ms | 21–38 / 30–171 ms |
+| Skewed chains, every order kind: p99 | 7.7–22.6 ms | |
+| Against HiGHS, both at 1% | 21.5x | 1.74x |
+
+The 37 ms is one roll of 20; at 1,000 positions every benchmarked order is under the 50 ms target.
+
+**Evidence.** Release `ctest` 9 of 9 with HiGHS (`highs` 30 s, `highs_large` 180 s, plus `c_api` and `python`); `solver` 16 groups, 89,675 checks, 0 failed. `ctest -E highs` under AddressSanitizer and UndefinedBehaviorSanitizer: 6 of 6 with 0 reports (`solver` 160 s; the Python test is left out of sanitizer builds, since an uninstrumented interpreter cannot load the instrumented library). The four Python checks pass. A fresh build with `PAIRING_WARNINGS_AS_ERRORS=ON` has no warnings.
 

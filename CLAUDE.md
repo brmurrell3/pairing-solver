@@ -74,7 +74,7 @@ On 2026-11-25, six orphaned debug runs of an unbounded branch-and-bound loop use
 
 ## Build and test
 
-Requires CMake 3.24 or later and toml++ 3.4 (`brew install tomlplusplus`). Nothing is fetched. HiGHS 1.16 or later (`brew install highs`, or a source build passed with `-DCMAKE_PREFIX_PATH`) enables the `highs` and `highs_large` tests; without it they are skipped.
+Requires CMake 3.24 or later and toml++ 3.4 (`brew install tomlplusplus`). Nothing is fetched. `-DPAIRING_ENABLE_TOML=OFF` builds the library without toml++ (and without the tests); `-DPAIRING_WARNINGS_AS_ERRORS=ON` is what CI uses. HiGHS 1.16 or later (`brew install highs`, or a source build passed with `-DCMAKE_PREFIX_PATH`) enables the `highs` and `highs_large` tests; without it they are skipped.
 
 ```bash
 /opt/homebrew/bin/cmake -S . -B build
@@ -84,8 +84,9 @@ ctest --test-dir build --output-on-failure
 
 - **`unit`:** money arithmetic, dates, rule-file loading, policies, and the spec §3.1 items 1, 4 and 5 checks run against the engine.
 - **`cboe_manual`, `cboe_manual_samples`:** every case in the two fixture files. `build/pairing_tests fixture <file.toml>` runs one file.
-- **`solver`:** the simplex and branch-and-bound on small LPs and knapsacks, hand-built portfolios (including the long box), the greedy baseline, the strike dynamic program against the exact solve, and the subset-sum reduction of proofs.md Theorem 4.
+- **`solver`:** the simplex and branch-and-bound on small LPs and knapsacks, hand-built portfolios (including the long box), the greedy baseline, the strike dynamic program against the exact solve, the subset-sum reduction of proofs.md Theorem 4, Book orders of one and several legs, and a seeded stress test of extreme inputs.
 - **`exhaustive`:** the solver against brute force on 3,000 small portfolios, exact (`rel_gap = 0`).
+- **`c_api`, `python`:** the C interface from a C11 program, and the ctypes wrapper in `python/pairing_solver` (both against the shared library `pairing_c`).
 - **`highs`, `highs_large`:** the Phase 2 criteria against HiGHS (about 30 s each on the M3 Max, most of it in HiGHS). `pairing_highs_tests <n> [max series] [rel_gap]` and `pairing_highs_tests large [rel_gap] [case]` run them by hand.
 - **Sanitizers:** `cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -O1"`, then build and run `ctest --test-dir build-asan -E highs` under the guard with `-m 8192`. ASan needs the higher memory cap.
 - **Benchmarks:** `tools/run_guarded.sh -m 6144 -t 3000 -- build/pairing_bench > docs/benchmarks.md` regenerates every table (about 3 minutes); `pairing_bench <table>` runs one.

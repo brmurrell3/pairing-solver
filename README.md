@@ -32,16 +32,17 @@ On generated market-maker books (Apple M3 Max, one thread; [docs/benchmarks.md](
 
 | | 1,000 positions | 5,000 positions |
 |---|---|---|
-| Solve the book from scratch | 29 ms | 2.0 s |
-| Price one order from the solved book: median | 2.6–7.3 ms | 25–53 ms |
-| Price one order: p99 | 7.6–12 ms | 75–103 ms |
-| Bound the requirement after one order: median | 0.5–5.2 ms | 1.7–17 ms |
+| Solve the book from scratch | 24 ms | 0.65 s |
+| Price one order from the solved book: median | 3.5–5.5 ms | 26–56 ms |
+| Price one order: p99 | 7.3–9.0 ms | 57–75 ms |
+| Price a multi-leg order (4 resizes, roll, new condor): median | 5.6–7.4 ms | 21–38 ms |
+| Bound the requirement after one order: median | 0.4–3.4 ms | 2.1–13 ms |
 
-Ranges run over the three order kinds (resize, new series, close), from 240 orders at
-1,000 positions and 90 at 5,000. Priced orders stay within 0.15% of a cold solve of the
-same positions. Against HiGHS's proven optimum on 1,000 random books, every answer is
-within 1%, and the whole set solves in 4.0 s against HiGHS's 28 s; on the benchmark books
-the mean excess is 0.004% to 0.023%.
+One-leg ranges run over three order kinds (resize, new series, close), from 240 orders
+at 1,000 positions and 90 at 5,000. Priced orders stay within 0.46% of a cold solve of
+the same positions. With HiGHS also stopping at 1%, the solver is 12 to 30 times faster
+up to 1,000 positions and 1.7 times at 5,000; against HiGHS's proven optimum on 1,000
+random books, every answer is within 1%.
 
 ## How to run
 
@@ -78,10 +79,22 @@ pairing::Book book(portfolio, rules);
 pairing::Solution after = book.what_if(order);           // the requirement if the order filled
 bool ok = book.fits(order, limit);                        // from bounds when they decide it
 pairing::Solution same = book.canonical_what_if(order);  // solve() after the order, bit for bit
+pairing::Solution roll = book.what_if(pairing::Order{{close_leg, open_leg}});  // several legs at once
 ```
 
 `solve()` and `Book` work in canonical position order, so the answer depends on the
 positions, not on how they are listed.
+
+From C or any language with a C FFI, use [include/pairing/c_api.h](include/pairing/c_api.h)
+(the shared library `pairing_c`). From Python (standard library only), after building:
+
+```bash
+PYTHONPATH=python python3 -m pairing_solver book.json
+```
+
+`python/pairing_solver/__main__.py` describes the JSON book format; the module also
+exposes `solve`, `greedy` and `Book`. Building with `-DPAIRING_ENABLE_TOML=OFF` gives a
+library with no dependencies (no rule files, no tests).
 
 HiGHS 1.16 or later is optional; when CMake finds it, the build adds differential tests
 against it. [CLAUDE.md](CLAUDE.md) lists every test and the sanitizer build.
