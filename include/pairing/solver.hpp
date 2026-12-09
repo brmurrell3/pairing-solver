@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -201,6 +202,7 @@ struct Model {
     struct Group {
         int loss = -1;
         std::vector<int> payoff, slope;
+        double t_up = 0, best_sum = 0, short_units = 0, long_units = 0;
     };
     std::vector<Group> group;
     std::vector<double> member_worst, member_best;
@@ -276,6 +278,8 @@ private:
     Solution run(const Portfolio& q, const Model& m, DualSimplex* simplex, const std::vector<double>* start,
                  std::vector<double>* x, const std::vector<double>* guide, const LpBasis& warm);
     Solution carry(const OptionLeg& order, const Portfolio& q) const;
+    Money carry_upper(const OptionLeg& order) const;
+    std::optional<double> fast_lower_bound(const OptionLeg& order) const;
     bool lp_only_ = false;
     const Solution* carried_ = nullptr;  // during evaluate(): the pairing carried over the order
     void index_model();
@@ -289,12 +293,17 @@ private:
     std::unique_ptr<DualSimplex> simplex_;  // refers to model_->lp
     Solution s_;
     std::vector<double> x_;  // the model's assignment for s_
-    // Built by index_model() for price_resize: the columns that use each position, and
-    // what each row is (0 other, 1 loss, 2 share-size aggregate).
+    // Built by index_model() for price_resize and O(1) bounds: the columns that use each
+    // position, what each row is (0 other, 1 loss, 2 share-size aggregate), cached per-lot
+    // standalone costs, and cached residual totals.
     std::vector<std::vector<int>> uses_;
     std::vector<int> loss_column_;     // per group
     std::vector<signed char> row_role_;
     std::vector<int> aggregate_of_;    // per row: its aggregate column, or -1
+    std::vector<Money> unit_standalone_;
+    std::vector<std::int64_t> residual_lots_;
+    std::vector<Money> residual_cost_;
+    std::vector<double> root_row_dual_, root_reduced_cost_;
 };
 
 // Reads an integer solution (values within 1e-6 of integers) of a model back into

@@ -67,23 +67,46 @@ public:
     // The basis factorization: B = L·U from a left-looking LU whose column order comes
     // from peeling row and column singletons (on a 1,000-series book 1,160 of 1,182 basis
     // columns peel, leaving a 22-column nucleus, so L and U have almost no fill), then one
-    // eta column per basis change. Solves cost O(nnz(L, U, etas)) instead of the O(m²) of
-    // the explicit inverse it replaced.
+    // eta column per basis change. Hypersparse solves cost O(nnz(reach)) instead of O(m).
     class Factor {
     public:
+        struct Workspace {
+            // Refactor scratch
+            std::vector<int> r_start, r_col, col_count, row_count, col_queue, row_queue;
+            std::vector<char> col_active, row_active, reserved, touched_mark, pivoted;
+            std::vector<std::pair<int, int>> front, back, order;
+            std::vector<double> z;
+            std::vector<int> touched, pivot_of, next;
+            // Hypersparse solve scratch
+            std::vector<char> mark, c_mark;
+            std::vector<int> marked, reach, c_idx;
+            std::vector<std::pair<int, int>> dfs_stack;
+        };
+
         // cols[k]: basis position k's column (row, value). A column with no usable pivot
         // is replaced by the logical of an unpivoted row; repairs lists (position, row).
         void factor(int m, const std::vector<std::vector<Lp::Entry>>& cols, std::vector<std::pair<int, int>>& repairs);
+        // Zero-allocation overload reading directly from flat CSC and head[].
+        void factor(int m, int n, const std::vector<int>& head, const std::vector<int>& col_start,
+                    const std::vector<int>& col_row, const std::vector<double>& col_value,
+                    std::vector<std::pair<int, int>>& repairs, Workspace& ws);
         // B⁻¹a: in indexed by row (overwritten), out by basis position.
         void ftran(std::vector<double>& in, std::vector<double>& out) const;
         // cᵀB⁻¹: in indexed by basis position (overwritten), out by row.
         void btran(std::vector<double>& in, std::vector<double>& out) const;
+        // Hypersparse solves: inputs/outputs are nonzero only on their index lists (cleared on exit for inputs).
+        void ftran_sparse(std::vector<double>& v, std::vector<int>& v_idx, std::vector<double>& out,
+                          std::vector<int>& out_idx, Workspace& ws) const;
+        void btran_sparse(int r, std::vector<double>& c, std::vector<double>& y, std::vector<int>& y_idx,
+                          Workspace& ws) const;
         // Position r's column became one whose B⁻¹-image is w.
         void update(int r, const std::vector<double>& w);
+        void update_sparse(int r, const std::vector<double>& w, const std::vector<int>& w_idx);
 
     private:
         int m_ = 0;
         std::vector<int> position_, row_;  // per pivot, in elimination order
+        std::vector<int> inv_row_, inv_pos_;  // matrix row -> pivot t; basis position -> pivot t
         std::vector<double> diag_;
         std::vector<int> u_start_, u_pivot_;  // U by pivot: entries in earlier pivots' rows
         std::vector<double> u_value_;
@@ -107,16 +130,21 @@ public:
     void restore(Snapshot s);
 
 private:
-    const Lp& lp_;
     int m_, n_;
     std::vector<double> lo_, up_, cost_;  // over columns then logicals
+    std::vector<int> col_start_, col_row_;  // A by columns, flat CSC
+    std::vector<double> col_value_;
     std::vector<int> row_start_, row_col_;  // A by rows, for the pivot row
     std::vector<double> row_value_;
     std::vector<signed char> state_;
     std::vector<int> head_;
     Factor factor_;
+    Factor::Workspace fwork_;
     std::vector<double> norm_;  // per basis position: squared norm of B⁻¹'s row, for steepest-edge pricing
-    std::vector<double> rho_, work_, work2_;  // row r of B⁻¹; scratch for solves
+    std::vector<double> rho_, work_, work2_;  // row r of B⁻¹; scratch for dense solves
+    std::vector<double> btran_c_, sp_in_, w_, tau_;  // persistent zeroed buffers for sparse solves
+    std::vector<int> rho_idx_, sp_in_idx_, w_idx_, tau_idx_;
+    std::vector<char> sp_mark_;
     std::vector<int> cand_;                   // variables with a nonzero in the pivot row
     std::vector<int> eligible_;               // those that may enter
     std::vector<std::pair<double, int>> breaks_;  // their ratios, for the bound-flipping test
@@ -132,7 +160,6 @@ private:
     double nonbasic_value(int j) const;
     double dot_row(const double* rho, int j) const;
     void refactor();
-    void column(int j, std::vector<double>& by_row) const;  // column j of [A, -I], dense
     void compute_primal();
     void compute_dual();
     bool restore_dual_feasibility(double tol);

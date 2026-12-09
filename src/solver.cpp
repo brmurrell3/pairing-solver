@@ -315,30 +315,40 @@ struct Builder {
         }
         for (int cheap_type : {1, 0}) {
             std::vector<int> active;
+            auto is_cheap = [&](int rank) { return std::get<1>(order[rank]) == cheap_type; };
             for (int rank = 0; rank < k; ++rank) {
-                const bool is_cheap = std::get<1>(order[rank]) == cheap_type;
-                if ((is_cheap && cheap[rank] >= 0) || (!is_cheap && dear[rank] >= 0)) active.push_back(rank);
+                if ((is_cheap(rank) && cheap[rank] >= 0) || (!is_cheap(rank) && dear[rank] >= 0)) active.push_back(rank);
             }
-            std::vector<int> balance(active.size()), balance_row(active.size());
-            for (std::size_t j = 0; j < active.size(); ++j) {
-                const std::int64_t at = series(std::get<2>(order[active[j]]));
-                balance_row[j] = row(0, 0, Key{} << 'v' << cls_key << cheap_type << at);
-                balance[j] = column(0, 0, j == 0 ? 0 : lp_infinity, {{balance_row[j], 1.0}},
+            if (active.empty()) continue;
+            // Contiguous runs of cheap legs followed by dear legs collapse into one balance
+            // node: intermediate cheap legs are strictly below the block's dear legs, so
+            // nonnegativity at the start of the block implies it at every leg inside.
+            std::vector<std::size_t> block_start = {0};
+            for (std::size_t j = 1; j < active.size(); ++j)
+                if (is_cheap(active[j]) && !is_cheap(active[j - 1])) block_start.push_back(j);
+            const std::size_t nb = block_start.size();
+            std::vector<int> balance(nb), balance_row(nb);
+            for (std::size_t b = 0; b < nb; ++b) {
+                const std::size_t end = b + 1 < nb ? block_start[b + 1] : active.size();
+                const std::int64_t at = series(std::get<2>(order[active[block_start[b]]]));
+                balance_row[b] = row(0, 0, Key{} << 'v' << cls_key << cheap_type << at);
+                balance[b] = column(0, 0, b == 0 ? 0 : lp_infinity, {{balance_row[b], 1.0}},
                                     Key{} << 'w' << cls_key << cheap_type << at);
                 m.integer.push_back(false);
                 m.column.push_back({Model::Column::straddle_balance, cls});
-                const int rank = active[j];
-                if (std::get<1>(order[rank]) == cheap_type) m.lp.columns[cheap[rank]].push_back({balance_row[j], 1.0});
-                else m.lp.columns[dear[rank]].push_back({balance_row[j], -1.0});
+                for (std::size_t j = block_start[b]; j < end; ++j) {
+                    const int rank = active[j];
+                    if (is_cheap(rank)) m.lp.columns[cheap[rank]].push_back({balance_row[b], 1.0});
+                    else m.lp.columns[dear[rank]].push_back({balance_row[b], -1.0});
+                }
             }
-            for (std::size_t j = 0; j + 1 < active.size(); ++j) m.lp.columns[balance[j + 1]].push_back({balance_row[j], -1.0});
+            for (std::size_t b = 0; b + 1 < nb; ++b) m.lp.columns[balance[b + 1]].push_back({balance_row[b], -1.0});
         }
     }
 
-    // The direct form: per direction a total row and a suffix row per cheap rank. Fewer rows
-    // and pivots than the running balance, so it stays for classes of up to
-    // straddle_chain_shorts shorts (a 1,000-series book solved 2.1 times slower cold with the
-    // balance everywhere).
+    // The direct form: per direction a total row and suffix rows at cheap ranks where
+    // an active dear leg appeared since the previous emitted row (consecutive cheap runs
+    // share the same dear tail, so later rows in the run are implied by the first).
     void suffix_rows(const std::vector<std::tuple<Money, int, int>>& order, const std::vector<int>& cheap,
                      const std::vector<int>& dear, std::int64_t cls_key) {
         const int k = static_cast<int>(order.size());
@@ -349,14 +359,21 @@ struct Builder {
                 if (type == cheap_type && cheap[rank] >= 0) m.lp.columns[cheap[rank]].push_back({total, 1.0});
                 if (type != cheap_type && dear[rank] >= 0) m.lp.columns[dear[rank]].push_back({total, -1.0});
             }
+            bool seen_dear_since_cheap = false;
             for (int t = 0; t < k; ++t) {
-                if (std::get<1>(order[t]) != cheap_type || cheap[t] < 0) continue;
+                const int type = std::get<1>(order[t]);
+                if (type != cheap_type) {
+                    if (dear[t] >= 0) seen_dear_since_cheap = true;
+                    continue;
+                }
+                if (cheap[t] < 0 || !seen_dear_since_cheap) continue;
+                seen_dear_since_cheap = false;
                 // dear lots ranked above t, less cheap lots ranked t or higher, at least 0
                 int row = this->row(0, lp_infinity, Key{} << 's' << cls_key << cheap_type << series(std::get<2>(order[t])));
                 for (int rank = t; rank < k; ++rank) {
-                    const int type = std::get<1>(order[rank]);
-                    if (type == cheap_type && cheap[rank] >= 0) m.lp.columns[cheap[rank]].push_back({row, -1.0});
-                    if (type != cheap_type && rank > t && dear[rank] >= 0) m.lp.columns[dear[rank]].push_back({row, 1.0});
+                    const int rtype = std::get<1>(order[rank]);
+                    if (rtype == cheap_type && cheap[rank] >= 0) m.lp.columns[cheap[rank]].push_back({row, -1.0});
+                    if (rtype != cheap_type && rank > t && dear[rank] >= 0) m.lp.columns[dear[rank]].push_back({row, 1.0});
                 }
             }
         }
@@ -495,6 +512,10 @@ struct Builder {
             (one.units() > 0 ? long_units : short_units) += static_cast<double>(std::llabs(one.units()) * cap[i]);
         }
         Model::Group gc;
+        gc.t_up = t_up;
+        gc.best_sum = best_sum;
+        gc.short_units = short_units;
+        gc.long_units = long_units;
         std::vector<int> loss_row(S), p_row(S), d_row(std::max(0, S - 1));
         std::vector<Lp::Entry> t_entries;
         for (int k = 0; k < S; ++k) {
@@ -510,7 +531,7 @@ struct Builder {
         for (int k = 0; k < S; ++k) {
             std::vector<Lp::Entry> e = {{loss_row[k], 1.0}, {p_row[k], 1.0}};
             if (k + 1 < S) e.push_back({p_row[k + 1], -1.0});
-            gc.payoff.push_back(column(0, -t_up, best_sum, std::move(e), Key{} << 'P' << g << strikes[k].micros()));
+            gc.payoff.push_back(column(0, -2.0 * t_up, 2.0 * best_sum, std::move(e), Key{} << 'P' << g << strikes[k].micros()));
             m.integer.push_back(false);
             m.column.push_back({Model::Column::payoff, h});
         }
@@ -518,7 +539,7 @@ struct Builder {
             const double width = dollars(strikes[k + 1] - strikes[k]);
             std::vector<Lp::Entry> e = {{d_row[k], 1.0}, {p_row[k + 1], -width}};
             if (k + 2 < S) e.push_back({d_row[k + 1], -1.0});
-            gc.slope.push_back(column(0, -short_units, long_units, std::move(e), Key{} << 'D' << g << strikes[k].micros()));
+            gc.slope.push_back(column(0, -2.0 * short_units, 2.0 * long_units, std::move(e), Key{} << 'D' << g << strikes[k].micros()));
             m.integer.push_back(false);
             m.column.push_back({Model::Column::slope, h});
         }
@@ -531,20 +552,30 @@ struct Builder {
         };
         std::map<OptionType, TypeRows> rows;
         for (OptionType t : {OptionType::call, OptionType::put}) {
-            std::set<Date> expiries;
+            bool any = false;
+            std::optional<Date> earliest_long;
+            std::set<Date> short_expiries;
             double long_units = 0;
             for (int i : candidates)
                 if (p.options[i].option.type == t) {
-                    expiries.insert(p.options[i].option.expiry);
-                    if (p.options[i].quantity > 0) long_units += static_cast<double>(leg(i, cap[i]).units());
+                    any = true;
+                    const Date e = p.options[i].option.expiry;
+                    if (p.options[i].quantity > 0) {
+                        earliest_long = earliest_long ? std::min(*earliest_long, e) : e;
+                        long_units += static_cast<double>(leg(i, cap[i]).units());
+                    } else {
+                        short_expiries.insert(e);
+                    }
                 }
-            if (expiries.empty()) continue;
+            if (!any) continue;
             TypeRows& tr = rows[t];
             tr.balance = row(0, 0, Key{} << 'B' << g << static_cast<int>(t));
-            // The earliest date's suffix is the balance row itself.
-            if (suffix_rows)
-                for (auto it = std::next(expiries.begin()); it != expiries.end(); ++it)
-                    tr.suffix.push_back({*it, row(0, long_units, Key{} << 'U' << g << static_cast<int>(t) << it->year << it->month << it->day)});
+            // Only short expirations strictly after the earliest long need suffix rows
+            // (docs/proofs.md, Item 4); earlier and long-only dates are implied.
+            if (suffix_rows && earliest_long)
+                for (Date d : short_expiries)
+                    if (d > *earliest_long)
+                        tr.suffix.push_back({d, row(0, long_units, Key{} << 'U' << g << static_cast<int>(t) << d.year << d.month << d.day)});
         }
 
         for (std::size_t c = 0; c < candidates.size(); ++c) {
@@ -757,7 +788,7 @@ namespace {
 // search finds nothing better, carried is the answer.
 Solution solve_model(const Portfolio& p, const RuleSet& r, const SolveOptions& o, const Model& m, DualSimplex* simplex,
                      const std::vector<double>* start, std::vector<double>* x, const std::vector<double>* guide = nullptr,
-                     const Solution* carried = nullptr) {
+                     const Solution* carried = nullptr, LpSolution* root_lp = nullptr) {
     // Integer assignments cost whole micro-dollars, so a node that cannot beat the
     // incumbent by half of one cannot beat it at all; the relative term absorbs LP rounding.
     double scale = std::fabs(dollars(m.constant));
@@ -842,7 +873,8 @@ Solution solve_model(const Portfolio& p, const RuleSet& r, const SolveOptions& o
     s.nodes = mip.nodes;
     s.iterations = mip.iterations;
     s.root_iterations = mip.root.iterations;
-    s.root_basis = mip.root.basis;
+    s.root_basis = std::move(mip.root.basis);
+    if (root_lp) *root_lp = std::move(mip.root);
     if (x) *x = std::move(mip.x);
     return s;
 }
@@ -1023,7 +1055,10 @@ void Book::reset(Portfolio p) {
     simplex_ = std::make_unique<DualSimplex>(model_->lp);
     SolveOptions cold = o_;
     cold.warm_start = {};
-    s_ = solve_model(p_, r_, cold, *model_, simplex_.get(), nullptr, &x_);
+    LpSolution root_lp;
+    s_ = solve_model(p_, r_, cold, *model_, simplex_.get(), nullptr, &x_, nullptr, nullptr, &root_lp);
+    root_row_dual_ = std::move(root_lp.row_dual);
+    root_reduced_cost_ = std::move(root_lp.reduced_cost);
     index_model();
 }
 
@@ -1060,6 +1095,17 @@ void Book::index_model() {
         if (m.capacity_row[i] < 0 && m.capacity_column[i] >= 0 &&
             std::find(uses_[i].begin(), uses_[i].end(), m.capacity_column[i]) == uses_[i].end())
             uses_[i].push_back(m.capacity_column[i]);
+    unit_standalone_.resize(n);
+    for (int i = 0; i < n; ++i)
+        unit_standalone_[i] = separate({lot_leg(p_.options[i], 1, m.lots_per_contract)}, p_.market, r_).total();
+    residual_lots_.assign(n, 0);
+    residual_cost_.assign(n, Money{});
+    for (const auto& res : s_.residuals) {
+        if (res.leg.position >= 0 && res.leg.position < n) {
+            residual_lots_[res.leg.position] += res.leg.quantity;
+            residual_cost_[res.leg.position] += res.requirement.total();
+        }
+    }
 }
 
 // A resize changes one position's capacity, and with it only the bounds that build_model
@@ -1114,14 +1160,21 @@ Solution Book::price_resize(int i, std::int64_t quantity) {
             case Model::Column::member: {
                 set_col(j, lp.col_lo[j], new_cap);
                 // The group's loss and payoff bounds move with this member's extremes, its
-                // running-unit bounds with its units.
+                // running-unit bounds with its units. Payoff and slope carry 2x slack so
+                // typical resizes skip updating thousands of implied bounds.
                 const Model::Group& gc = m.group[c.index];
                 const double t_delta = -m.member_worst[j] * delta, b_delta = m.member_best[j] * delta;
                 set_col(gc.loss, lp.col_lo[gc.loss], lp.col_up[gc.loss] + t_delta);
-                for (int pc : gc.payoff) set_col(pc, lp.col_lo[pc] - t_delta, lp.col_up[pc] + b_delta);
+                const double req_p_lo = -(gc.t_up + t_delta), req_p_up = gc.best_sum + b_delta;
+                for (int pc : gc.payoff)
+                    if (req_p_lo < lp.col_lo[pc] || req_p_up > lp.col_up[pc])
+                        set_col(pc, std::min(lp.col_lo[pc], 2.0 * req_p_lo), std::max(lp.col_up[pc], 2.0 * req_p_up));
                 const double u_delta = static_cast<double>(std::llabs(lot_leg(pos, 1, lots).units())) * delta;
+                const double req_d_lo = -(gc.short_units + (pos.quantity < 0 ? u_delta : 0));
+                const double req_d_up = gc.long_units + (pos.quantity > 0 ? u_delta : 0);
                 for (int dc : gc.slope)
-                    set_col(dc, lp.col_lo[dc] - (pos.quantity < 0 ? u_delta : 0), lp.col_up[dc] + (pos.quantity > 0 ? u_delta : 0));
+                    if (req_d_lo < lp.col_lo[dc] || req_d_up > lp.col_up[dc])
+                        set_col(dc, std::min(lp.col_lo[dc], 2.0 * req_d_lo), std::max(lp.col_up[dc], 2.0 * req_d_up));
                 for (const auto& e : lp.columns[j]) {
                     if (row_role_[e.row] == 2) aggregates.push_back(aggregate_of_[e.row]);
                     // Suffix rows: bounded by the long units, with this member's coefficient.
@@ -1299,11 +1352,15 @@ Solution Book::run(const Portfolio& q, const Model& m, DualSimplex* simplex, con
                    std::vector<double>* x, const std::vector<double>* guide, const LpBasis& warm) {
     SolveOptions so = o_;
     so.warm_start = warm;
-    if (!lp_only_) return solve_model(q, r_, so, m, simplex, start, x, guide, carried_);
-    std::optional<DualSimplex> local;
     std::optional<DualSimplex::Snapshot> back;
     if (simplex) back = simplex->save();
-    else simplex = &local.emplace(m.lp);
+    if (!lp_only_) {
+        Solution s = solve_model(q, r_, so, m, simplex, start, x, guide, carried_);
+        if (back) simplex->restore(std::move(*back));
+        return s;
+    }
+    std::optional<DualSimplex> local;
+    if (!simplex) simplex = &local.emplace(m.lp);
     LpSolution lp = simplex->solve(back ? LpBasis{} : warm);
     if (back) simplex->restore(std::move(*back));
     if (lp.status != LpStatus::optimal) throw std::runtime_error("the relaxation did not solve");
@@ -1317,23 +1374,51 @@ Solution Book::run(const Portfolio& q, const Model& m, DualSimplex* simplex, con
 // added lots stay standalone; removed lots come out of the position's standalone lots
 // first, then out of the structures that use it, each broken up into standalone legs.
 Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
-    Solution s = s_;
     const std::int64_t lots = model_->lots_per_contract;
     const int n = static_cast<int>(p_.options.size());
     int i = n;  // the order's position in p_, or n for a new series
     for (int k = 0; k < n; ++k)
         if (same_series(p_.options[k].option, order.option)) i = k;
+    const std::int64_t before = i < n ? std::llabs(p_.options[i].quantity) * lots : 0;
+    const std::int64_t q_after = i < n ? p_.options[i].quantity + order.quantity : order.quantity;
+    const bool flip = i < n && q_after != 0 && (q_after > 0) != (p_.options[i].quantity > 0);
+    std::int64_t remove = flip ? before : std::max<std::int64_t>(0, before - std::llabs(q_after) * lots);
+    const std::int64_t add = flip ? std::llabs(q_after) * lots : std::max<std::int64_t>(0, std::llabs(q_after) * lots - before);
+
+    // O(1) incremental path when adding lots without changing an existing mark or removing
+    // any paired lots: only that position's residual requirement changes.
+    if (remove == 0 && (i == n || order.value == p_.options[i].value) &&
+        (p_.options.empty() || order.option.underlying == p_.options.front().option.underlying) &&
+        (order.quantity >= 0 || order.option.listing == Listing::listed)) {
+        Solution s = s_;
+        if (add > 0) {
+            Residual* found = nullptr;
+            for (auto& res : s.residuals)
+                if (res.leg.position == i) {
+                    found = &res;
+                    break;
+                }
+            const Money old_req = found ? found->requirement.total() : Money{};
+            const std::int64_t new_lots = (found ? found->leg.quantity : 0) + add;
+            const Requirement req = separate({lot_leg(q.options[i], new_lots, lots)}, q.market, r_);
+            if (found) {
+                found->leg.quantity = new_lots;
+                found->requirement = req;
+            } else {
+                s.residuals.push_back({{i, new_lots}, req});
+            }
+            s.total = s.total - old_req + req.total();
+        }
+        return s;
+    }
+
+    Solution s = s_;
     std::vector<std::int64_t> standalone(n + 1, 0);
     std::int64_t standalone_stock = 0;
     for (const auto& r : s.residuals) {
         if (r.leg.position == stock_position) standalone_stock += r.leg.quantity;
         else standalone[r.leg.position] += r.leg.quantity;
     }
-    const std::int64_t before = i < n ? std::llabs(p_.options[i].quantity) * lots : 0;
-    const std::int64_t q_after = i < n ? p_.options[i].quantity + order.quantity : order.quantity;
-    const bool flip = i < n && q_after != 0 && (q_after > 0) != (p_.options[i].quantity > 0);
-    std::int64_t remove = flip ? before : std::max<std::int64_t>(0, before - std::llabs(q_after) * lots);
-    const std::int64_t add = flip ? std::llabs(q_after) * lots : std::max<std::int64_t>(0, std::llabs(q_after) * lots - before);
     std::int64_t from_standalone = std::min(remove, standalone[i]);
     standalone[i] -= from_standalone;
     remove -= from_standalone;
@@ -1417,9 +1502,116 @@ Solution Book::carry(const OptionLeg& order, const Portfolio& q) const {
     return s;
 }
 
+Money Book::carry_upper(const OptionLeg& order) const {
+    const std::int64_t lots = model_->lots_per_contract;
+    const int n = static_cast<int>(p_.options.size());
+    int i = n;
+    for (int k = 0; k < n; ++k)
+        if (same_series(p_.options[k].option, order.option)) {
+            i = k;
+            break;
+        }
+    if ((p_.options.empty() || order.option.underlying == p_.options.front().option.underlying) &&
+        (order.quantity >= 0 || order.option.listing == Listing::listed)) {
+        if (i == n) {
+            if (order.quantity == 0) return s_.total;
+            const std::int64_t add = std::llabs(order.quantity) * lots;
+            return s_.total + separate({lot_leg(order, add, lots)}, p_.market, r_).total();
+        }
+        const std::int64_t q = p_.options[i].quantity, q_after = q + order.quantity;
+        if (order.value == p_.options[i].value && q_after != 0 && (q_after > 0) == (q > 0) &&
+            std::llabs(q_after) >= std::llabs(q)) {
+            const std::int64_t add = (std::llabs(q_after) - std::llabs(q)) * lots;
+            if (add == 0) return s_.total;
+            const std::int64_t new_lots = residual_lots_[i] + add;
+            return s_.total - residual_cost_[i] + separate({lot_leg(order, new_lots, lots)}, p_.market, r_).total();
+        }
+    }
+    return carry(order, after(order)).total;
+}
+
+std::optional<double> Book::fast_lower_bound(const OptionLeg& order) const {
+    const int n = static_cast<int>(p_.options.size());
+    if (n <= 1) return std::nullopt;
+    const Model& m = *model_;
+    const Lp& lp = m.lp;
+    const int n_cols = lp.cols(), n_rows = lp.rows();
+    if (static_cast<int>(root_row_dual_.size()) != n_rows || static_cast<int>(root_reduced_cost_.size()) != n_cols ||
+        static_cast<int>(s_.root_basis.state.size()) != n_cols + n_rows)
+        return std::nullopt;
+    int i = -1;
+    for (int k = 0; k < n; ++k)
+        if (same_series(p_.options[k].option, order.option)) {
+            i = k;
+            break;
+        }
+    if (i < 0 || order.value != p_.options[i].value) return std::nullopt;
+    const std::int64_t q = p_.options[i].quantity, q_after = q + order.quantity;
+    if (q_after != 0 && (q_after > 0) != (q > 0)) return std::nullopt;
+
+    const std::int64_t lots = m.lots_per_contract;
+    if (q_after == 0) {
+        double dual_delta = 0;
+        for (int j : uses_[i]) {
+            const signed char st = s_.root_basis.state[j];
+            if (st == 2) dual_delta += root_reduced_cost_[j] * (-lp.col_up[j]);
+            else if (st == 1 && lp.col_lo[j] > 0) return std::nullopt;
+        }
+        const double standalone = static_cast<double>(separate({p_.options[i]}, p_.market, r_).total().micros()) / Money::per_dollar;
+        return s_.lp_bound + dual_delta - standalone;
+    }
+
+    const double old_cap = static_cast<double>(std::llabs(q) * lots);
+    const double new_cap = static_cast<double>(std::llabs(q_after) * lots);
+    const double delta = new_cap - old_cap;
+    if (delta == 0) return s_.lp_bound;
+
+    double dual_delta = 0;
+    if (m.capacity_row[i] >= 0) {
+        const int r = m.capacity_row[i];
+        const signed char st = s_.root_basis.state[n_cols + r];
+        if (st == 2) dual_delta += root_row_dual_[r] * delta;
+        else if (st == 1 && delta < 0) return std::nullopt;
+    }
+    auto cap = [&](int position) {
+        if (position == i) return new_cap;
+        return position == stock_position ? static_cast<double>(std::llabs(p_.stock.shares))
+                                          : static_cast<double>(std::llabs(p_.options[position].quantity) * lots);
+    };
+    for (int j : uses_[i]) {
+        const auto& c = m.column[j];
+        double new_ub = new_cap;
+        if (c.kind == Model::Column::template_unit) {
+            new_ub = lp_infinity;
+            for (const auto& l : m.templates[c.index].legs)
+                new_ub = std::min(new_ub, cap(l.position) / static_cast<double>(l.quantity));
+        }
+        if (s_.root_basis.state[j] == 2) dual_delta += root_reduced_cost_[j] * (new_ub - lp.col_up[j]);
+        else if (s_.root_basis.state[j] == 1 && lp.col_lo[j] > 0) return std::nullopt;
+        if (c.kind == Model::Column::member) {
+            const Model::Group& gc = m.group[c.index];
+            if (s_.root_basis.state[gc.loss] != 0 && s_.root_basis.state[gc.loss] != 1) return std::nullopt;
+            for (int pc : gc.payoff)
+                if (s_.root_basis.state[pc] != 0) return std::nullopt;
+            for (int dc : gc.slope)
+                if (s_.root_basis.state[dc] != 0) return std::nullopt;
+            for (const auto& e : lp.columns[j]) {
+                if (row_role_[e.row] == 2) return std::nullopt;
+                if (row_role_[e.row] == 0 && q > 0 && e.row != m.capacity_row[i] && lp.row_lo[e.row] == 0 &&
+                    lp.row_up[e.row] > 0 && std::isfinite(lp.row_up[e.row])) {
+                    const signed char rst = s_.root_basis.state[n_cols + e.row];
+                    if (rst == 2) dual_delta += root_row_dual_[e.row] * (e.value * delta);
+                    else if (rst == 1) return std::nullopt;
+                }
+            }
+        }
+    }
+    return s_.lp_bound + dollars(unit_standalone_[i]) * delta + dual_delta;
+}
+
 Book::OrderBounds Book::bounds(const OptionLeg& order) {
     OrderBounds b;
-    b.upper = carry(order, after(order)).total;
+    b.upper = carry_upper(order);
     lp_only_ = true;
     try {
         b.lower = evaluate(order).lp_bound;
@@ -1432,9 +1624,20 @@ Book::OrderBounds Book::bounds(const OptionLeg& order) {
 }
 
 bool Book::fits(const OptionLeg& order, Money limit) {
-    const OrderBounds b = bounds(order);
-    if (b.upper <= limit) return true;
-    if (b.lower > static_cast<double>(limit.micros()) / Money::per_dollar * (1 + 1e-9)) return false;
+    const Money up = carry_upper(order);
+    if (up <= limit) return true;
+    const double limit_usd = static_cast<double>(limit.micros()) / Money::per_dollar;
+    if (const auto lo_fast = fast_lower_bound(order); lo_fast && *lo_fast > limit_usd * (1 + 1e-8) + 1e-6) return false;
+    double lo = 0;
+    lp_only_ = true;
+    try {
+        lo = evaluate(order).lp_bound;
+    } catch (...) {
+        lp_only_ = false;
+        throw;
+    }
+    lp_only_ = false;
+    if (lo > limit_usd * (1 + 1e-9)) return false;
     return what_if(order).total <= limit;
 }
 

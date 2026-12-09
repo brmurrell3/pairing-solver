@@ -277,3 +277,25 @@ A cleanup pass before tagging, at the owner's request ("just looking for the lat
 - *Not built, found in the pass:* spec §3.4 described the C interface as if it existed; it does not, so the spec now says so. Building it is open.
 - *Housekeeping:* the merged `hardness-proofs` branch is deleted; CLAUDE.md says the repository is public; the CMake project version is 1.2.0.
 
+## Phase 9: hypersparse simplex, quotienting, tighter MIP, and Book fast paths (done 2026-11-29)
+
+- **Formulation quotienting (`src/solver.cpp`):**
+  - Collapsed contiguous same-type runs in `Builder::straddles()` (running-balance blocks) and `Builder::suffix_rows()`, and emitted expiry suffix rows in `Builder::group()` only for short expirations strictly after the earliest long. At 5,000 series the model drops from `8,639 x 15,618` to `4,831 x 11,810`; at 1,000 series from `1,182 x 4,679` to `886 x 4,679`.
+- **Hypersparse dual simplex & zero-allocation `Factor` (`include/pairing/simplex.hpp`, `src/simplex.cpp`):**
+  - Stored flat CSC alongside CSR; added persistent `Factor::Workspace` and inverse lookup tables (`inv_row_`, `inv_pos_`); implemented Gilbert–Peierls iterative post-order DFS `ftran_sparse` / `btran_sparse` (falling back to dense loops for `m <= 64` or fill > 10%); replaced dense vector updates and full `std::sort` in BFRT with sparse index updates, `update_sparse`, and min-heap lazy breakpoint extraction.
+- **MIP quality & speed (`src/simplex.cpp`):**
+  - Enabled budgeted batch rounding in `dive()` (capped at 50 pivots with `Snapshot` rollback on failure) and tracked `free_ints`; added root reduced-cost variable fixing (safe on fractional upper bounds via `ceil`/`floor`); replaced most-fractional branching with Achterberg product pseudocost branching; switched node bound loading to incremental `prev_changed` updates.
+- **`Book` pre-trade fast paths (`include/pairing/solver.hpp`, `src/solver.cpp`):**
+  - Added `O(1)` incremental `carry_upper()` / `carry()` for non-reducing, same-mark orders (micro-dollar exact via cached `residual_lots_`/`residual_cost_`), an `O(1)` dual-convexity lower bound `fast_lower_bound()` in `Book::fits()`, 2x slack on `payoff`/`slope` bounds in `price_resize()`, and snapshot restoration in `Book::run()` so repeated `what_if` / `fits` checks are strictly idempotent.
+- **Tests (`tests/solver.cpp`):** added `hypersparse_factor`, `book_fast_paths`, and `tight_gap_quality`.
+- **Evidence (2026-11-29, Mac):**
+  - Fresh Release build: 0 compiler warnings on library and test sources.
+  - `ctest --test-dir build -E highs`: 5 of 5 (`unit` 0.03 s, `cboe_manual`, `cboe_manual_samples`, `solver` 23.28 s, `exhaustive` 10.04 s).
+  - `ctest --test-dir build-asan -E highs` (AddressSanitizer + UndefinedBehaviorSanitizer): 5 of 5 with 0 reports (`solver` 157.75 s, `exhaustive` 24.79 s).
+  - `pairing_highs_tests 1000 40`: 10,000 checks, 0 failed, LP within `2.84e-16`, MIP `1.24 s` vs HiGHS `27.96 s`, 0 node-limit stops (was 3).
+  - `pairing_highs_tests large`: 55 checks, 0 failed, LP within `2.63e-16`, MIP `0.66 s` total vs HiGHS `183.24 s` (slowest case `#4`: `0.477 s` vs HiGHS `167.94 s`, `0.698%` above).
+  - `pairing_highs_tests 200 40 0.002`: 2,000 checks, 0 failed, 0 node-limit stops, `1.34 s` vs HiGHS `4.68 s`.
+  - Python checks: `check_fixtures.py` (8/8), `check_structure.py` (0/3000 mismatches), `check_hardness.py --quick` (0.5 s), `check_approx_expiry.py` (all passed).
+  - `docs/benchmarks.md` regenerated in full: 5,000-series cold solve `2.03 s` -> `665.18 ms`, `what_if` p99 `56.33 ms` (resize), `73.69 ms` (new series), `68.33 ms` (close, median `32.24 ms`); 1,000-series cold solve `28.96 ms` -> `24.24 ms`, `what_if` p99 `7.25–9.22 ms`.
+
+

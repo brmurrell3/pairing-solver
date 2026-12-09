@@ -635,6 +635,135 @@ void determinism() {
     CHECK(compared > 100);
 }
 
+void hypersparse_factor() {
+    std::mt19937_64 rng(5'200'000);
+    const ExpiryRule rules[] = {ExpiryRule::pairwise, ExpiryRule::nearest_long, ExpiryRule::same_expiry};
+    for (int k = 0; k < 12; ++k) {
+        gen::Shape shape;
+        shape.min_series = 120;
+        shape.max_series = 180;
+        shape.max_quantity = 25;
+        shape.expiries = 6;
+        shape.strikes = 25;
+        shape.adjusted = k % 3 == 0;
+        shape.minis = k % 4 == 0;
+        Portfolio p = gen::portfolio(rng, shape);
+        RuleSet rr = gen::rules(rng, rules[k % 3]);
+
+        SolveOptions direct_opt, chain_opt;
+        direct_opt.compact_straddle_pairs = 1'000'000;
+        chain_opt.compact_straddle_pairs = 0;
+        chain_opt.straddle_chain_shorts = 0;
+        chain_opt.strike_walk_entries = 0;
+
+        Model md = build_model(p, rr, direct_opt);
+        Model mc = build_model(p, rr, chain_opt);
+        LpSolution ld = DualSimplex(md.lp).solve();
+        LpSolution lc = DualSimplex(mc.lp).solve();
+        CHECK(ld.status == LpStatus::optimal);
+        CHECK(lc.status == LpStatus::optimal);
+        CHECK(near(dollars_of(md.constant) + ld.objective, dollars_of(mc.constant) + lc.objective));
+
+        // Verify primal and dual optimality conditions on the sparse/chain LP solution.
+        const Lp& lp = mc.lp;
+        std::vector<double> act(lp.rows(), 0.0);
+        for (int j = 0; j < lp.cols(); ++j) {
+            CHECK(lc.x[j] >= lp.col_lo[j] - 1e-8 && lc.x[j] <= lp.col_up[j] + 1e-8);
+            for (const auto& e : lp.columns[j]) act[e.row] += e.value * lc.x[j];
+        }
+        for (int i = 0; i < lp.rows(); ++i)
+            CHECK(act[i] >= lp.row_lo[i] - 1e-6 * (1 + std::fabs(act[i])) &&
+                  act[i] <= lp.row_up[i] + 1e-6 * (1 + std::fabs(act[i])));
+        for (int j = 0; j < lp.cols(); ++j) {
+            double d = lp.cost[j];
+            for (const auto& e : lp.columns[j]) d -= lc.row_dual[e.row] * e.value;
+            if (lc.basis.state[j] == 0) CHECK(std::fabs(d) < 1e-7);
+            if (lc.basis.state[j] == 1 && lp.col_lo[j] != lp.col_up[j]) CHECK(d > -1e-7);
+            if (lc.basis.state[j] == 2) CHECK(d < 1e-7);
+        }
+    }
+}
+
+void book_fast_paths() {
+    std::mt19937_64 rng(5'210'000);
+    const ExpiryRule rules[] = {ExpiryRule::pairwise, ExpiryRule::nearest_long, ExpiryRule::same_expiry};
+    int checked = 0;
+    for (int k = 0; k < 200; ++k) {
+        gen::Shape shape;
+        shape.min_series = 4;
+        shape.max_series = k < 10 ? 150 : 18;
+        shape.max_quantity = 12;
+        shape.expiries = k < 10 ? 6 : 3;
+        shape.strikes = k < 10 ? 20 : 6;
+        shape.adjusted = k % 4 == 0;
+        Portfolio p = gen::portfolio(rng, shape);
+        if (p.options.size() < 2) continue;
+        RuleSet rr = gen::rules(rng, rules[k % 3]);
+        SolveOptions opt;
+        opt.rel_gap = (k >= 10 && k % 2 == 0) ? 0.0 : 0.01;
+        if (k % 3 == 1) {
+            opt.compact_straddle_pairs = 0;
+            opt.straddle_chain_shorts = 0;
+            opt.strike_walk_entries = 0;
+        }
+        Book book(p, rr, opt);
+        const auto& cur = book.portfolio().options;
+        for (int t = 0; t < 4; ++t) {
+            const int i = gen::uniform_int(rng, 0, static_cast<int>(cur.size()) - 1);
+            OptionLeg order = cur[i];
+            const int mode = t % 4;
+            if (mode == 0) {  // resize up (same mark)
+                order.quantity = gen::uniform_int(rng, 1, 5) * (cur[i].quantity > 0 ? 1 : -1);
+            } else if (mode == 1) {  // resize down or mark change
+                const std::int64_t q = cur[i].quantity;
+                if (std::llabs(q) > 1) order.quantity = (q > 0 ? -1 : 1) * gen::uniform_int(rng, 1, static_cast<int>(std::llabs(q)) - 1);
+                if (k % 5 == 0) order.value = order.value + usd(0.05);
+            } else if (mode == 2) {  // close
+                order.quantity = -cur[i].quantity;
+            } else {  // new series
+                order.option.strike = order.option.strike + usd(1);
+                order.quantity = gen::uniform_int(rng, 1, 4) * (gen::uniform_01(rng) < 0.5 ? 1 : -1);
+                bool held = false;
+                for (const auto& l : cur)
+                    held |= l.option.type == order.option.type && l.option.strike == order.option.strike &&
+                            l.option.expiry == order.option.expiry && l.option.deliverable == order.option.deliverable &&
+                            l.option.style == order.option.style && l.option.listing == order.option.listing;
+                if (held || (order.quantity < 0 && order.option.listing != Listing::listed)) continue;
+            }
+            const Solution w = book.what_if(order);
+            const Book::OrderBounds b = book.bounds(order);
+            CHECK(b.lower <= dollars_of(w.total) * (1 + 1e-9) + 1e-9);
+            CHECK(b.upper >= w.total);
+            CHECK(book.fits(order, w.total));
+            if (w.total >= usd(0.01)) CHECK(!book.fits(order, w.total - usd(0.01)));
+            CHECK(book.fits(order, w.total + usd(0.01)));
+            if (w.total > Money{}) CHECK(!book.fits(order, Money{}));
+            CHECK(book.fits(order, w.all_standalone + usd(1000)));
+            ++checked;
+        }
+    }
+    CHECK(checked > 600);
+}
+
+void tight_gap_quality() {
+    std::mt19937_64 rng(5'220'000);
+    const ExpiryRule rules[] = {ExpiryRule::pairwise, ExpiryRule::nearest_long, ExpiryRule::same_expiry};
+    for (int k = 0; k < 40; ++k) {
+        gen::Shape shape;
+        shape.min_series = 6;
+        shape.max_series = 20;
+        shape.max_quantity = 8;
+        shape.adjusted = true;
+        shape.minis = k % 2 == 0;
+        Portfolio p = gen::portfolio(rng, shape);
+        RuleSet rr = gen::rules(rng, rules[k % 3]);
+        Solution s = solve(p, rr, exact);
+        CHECK(s.status == MipStatus::optimal);
+        CHECK(s.proven_gap <= 1e-7);
+        CHECK_EQ(s.total, check_solution(p, rr, s));
+    }
+}
+
 }  // namespace
 
 int run_solver_tests() {
@@ -654,6 +783,9 @@ int run_solver_tests() {
     run("subset_sum_reduction", subset_sum_reduction);
     run("book_orders", book_orders);
     run("determinism", determinism);
+    run("hypersparse_factor", hypersparse_factor);
+    run("book_fast_paths", book_fast_paths);
+    run("tight_gap_quality", tight_gap_quality);
     ::check::context().clear();
     return groups;
 }
