@@ -1,0 +1,183 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\title{pairing-solver: the lowest strategy-based margin for an options book}
+\author{Brendan Murrell}
+\date{v1.3.0, December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+FINRA Rule 4210(f)(2) and Cboe Rule 10.3 let offsetting option and stock positions be
+margined together as spreads, straddles, covered positions, conversions, collars and boxes.
+The rules say which structures are allowed, not how to split a book into them. pairing-solver
+finds the split with the lowest total requirement. It writes the problem as a small
+integer program over contract quantities, solves it with its own bounded-variable dual
+simplex and branch-and-bound, and re-derives every reported requirement with an
+independent rule checker. On generated market-maker books of 1,000 series on an Apple M3
+Max, a held book prices a one-leg order in 3.5 to 5.5\,ms median (p99 7.3 to 9.0\,ms). We
+also give draft proofs, not independently reviewed, that the problem is NP-hard in general,
+with the reductions machine-checked in Lean~4. Source, tests and every number here:
+\url{https://github.com/brmurrell3/pairing-solver}.
+\end{abstract}
+
+\section{The problem}
+
+An account holds options and stock on one or more underlyings. Each position left alone
+carries a standalone requirement (rules.md R3, R4, R9). Offsetting positions grouped into a
+recognized structure carry less. A pairing assigns every contract and share either to a
+structure or to standalone; the requirement is the sum. The task is the pairing of least
+total requirement.
+
+Two readings of the rules lead to different problems. The legacy reading lists named
+spreads of two to four legs. Today's rule (4210(f)(2)(G)) also allows any balanced set of
+calls and puts on one underlying, margined at its maximum possible loss at expiration. The
+solver uses the second reading, with policies for the points the texts leave open
+(docs/rules.md, Q1 to Q7): whether partial contracts may pair, and how expirations must
+line up.
+
+\section{The model}
+
+Five structural facts, proved in docs/proofs.md (items 1 to 6), make the problem small.
+
+\begin{enumerate}
+\item \textbf{Check only the strikes.} A group's payoff at expiration is piecewise linear
+  and bends only at its strikes, so its maximum loss is the worst of one linear row per
+  strike. Machine-checked in Lean as \texttt{Formulation.strike\_check}.
+\item \textbf{One group per class.} Merging two valid groups of the same underlying,
+  style and listing gives a valid group that never costs more, so one group per class (per
+  cut date under stricter expiration policies) suffices.
+\item \textbf{No pairing variables.} The condition that every short pairs with a long of
+  the same type expiring no earlier reduces to one suffix inequality per expiration, which
+  replaces a flow variable per possible pair.
+\item \textbf{The payoff is a walk along the strikes,} so all loss rows are prefix sums
+  of one sequence.
+\item \textbf{The lesser-of clause needs no variable.} R2 charges a spread the lesser of
+  its maximum loss and its legs' uncovered requirement; the model takes the maximum loss and
+  the checker applies the clause, which can only lower the reported total.
+\end{enumerate}
+
+Straddles, covered positions, conversions, collars and boxes enter as fixed templates
+priced by the rule engine. The result is an integer program whose columns are template
+units and group memberships, with leaving every position standalone always feasible. With
+continuous quantities it is a linear program; the integrality gap is small on generated
+retail and market-maker books (mean 0.014\% and 0.006\%) and larger with adjusted
+deliverables (mean 3.3\%).
+
+\section{The solver}
+
+\begin{itemize}
+\item \textbf{Dual simplex} with bounded variables, a hypersparse LU factorization
+  (Gilbert--Peierls solves), dual steepest-edge pricing and a bound-flipping ratio test.
+\item \textbf{Branch-and-bound} with diving and pseudocost branching, stopping by default
+  once the answer is proven within 1\% of the bound; small books run exact.
+\item \textbf{A pre-trade engine} (\texttt{Book}) keeps a solved book's basis,
+  factorization and pairing. An order that only resizes held series changes bounds and
+  re-solves from the saved basis; other orders build a new model and start from a mapped
+  basis. The book's pairing carried over the order is both an upper bound and a cutoff, and
+  the root duals give a weak-duality lower bound for a fast \texttt{fits} check.
+\item \textbf{An independent checker} re-derives every structure's requirement from the
+  rules, so the reported total never depends on the solver's arithmetic.
+\end{itemize}
+
+HiGHS is used only in tests, as an independent optimum. The library is C++20 with a C11
+interface, a Python wrapper, and a WebAssembly build that runs in the browser.
+
+\section{Results}
+
+All times are from one run on an Apple M3 Max, one thread, on 2026-12-09
+(docs/benchmarks.md, which also gives the command that regenerates them). Books are
+generated from fixed seeds (bench/books.hpp).
+
+\paragraph{Correctness.} The solver matches exhaustive search on 3,000 small portfolios
+(exact mode) and stays within 1\% of HiGHS, never below, on 1,000 portfolios of up to 40
+series. Every case in the two fixture files of the Cboe manual's worked examples (61
+cases) reproduces the manual's numbers.
+
+\paragraph{Pre-trade check.} Table~\ref{tab:orders} gives the time to price one order on a
+held market-maker book, from the book's optimum, over 200 resizes and 20 orders of each
+other kind at 1,000 series, and 30 of each kind at 5,000.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{1,000 series} & \multicolumn{2}{c}{5,000 series} \\
+Order & median & p99 & median & p99 \\
+\midrule
+resize & 3.52 & 7.29 & 26.05 & 56.83 \\
+new series & 5.49 & 7.41 & 55.98 & 74.81 \\
+close & 4.07 & 9.04 & 31.76 & 66.88 \\
+4 resizes & 5.56 & 10.04 & 37.19 & 77.24 \\
+roll & 7.33 & 37.40 & 21.25 & 30.27 \\
+new condor & 7.42 & 26.22 & 37.54 & 171.24 \\
+\midrule
+book solve (cold) & \multicolumn{2}{c}{23.52} & \multicolumn{2}{c}{645.61} \\
+\bottomrule
+\end{tabular}
+\caption{Milliseconds to price one order on a held book.}
+\label{tab:orders}
+\end{table}
+
+At 1,000 series every benchmarked order is under 50\,ms. At 5,000 series five of the six
+order kinds have a p99 above 50\,ms. Priced orders stay within 0.46\% of a cold solve of
+the same positions (worst case over all sizes and kinds).
+
+\paragraph{Against HiGHS.} With both stopping within 1\% of optimal on the same models,
+the median ratio of HiGHS's time to the solver's is 30.4 on retail books and 11.7 to 28.1
+on market-maker books of 10 to 1,000 series; at 5,000 series it is 1.74.
+
+\paragraph{Against greedy pairing.} The optimum is lower than the greedy pairing
+baseline by 5.6\% on retail-like books, 11.0\% on market-maker books and
+16.5\% where some series have adjusted deliverables, on average, and by up to 79.8\% on one
+book. An adversarial family constructed to defeat greedy gives 39.2\%.
+
+\section{Hardness}
+
+These results are drafts. They have not been independently reviewed, and whether they are
+new has not been established: two earlier works on the problem are unread
+(docs/sources.md).
+
+\begin{itemize}
+\item Under the legacy named spreads, with butterflies and condors of any equal interval,
+  finding the least requirement is NP-hard in the strong sense, by reduction from numerical
+  3-dimensional matching (Theorem 1). The same holds for spreads of at most three or four
+  legs priced at their maximum loss (Theorem 2).
+\item For one maximum-loss group, the solver's own problem, it is NP-hard, by reduction
+  from subset sum, but only in the weak sense with one expiration (Theorems 3 and 4): a
+  dynamic program over strikes is polynomial in the contracts held and the strike range.
+\item Unless P = NP, no polynomial algorithm guarantees a factor $1+\rho$ for any polynomial $\rho$,
+  long premiums included, under the first two readings (Corollary 6).
+\end{itemize}
+
+The hard instances are constructed worst cases, not typical books; the generated books
+above mostly solve at the root (a median of one branch-and-bound node).
+
+\paragraph{Machine-checked.} The correctness and size of the reductions of Theorems 1
+to 4, the gap lemmas and the pricing step of Corollary 6, and item 1 of the model are
+proved in Lean~4 against a pinned Mathlib, using only the standard axioms (lean/README.md).
+That confirms each proof follows from its definitions, not that the definitions match the
+rule text. The NP-completeness of the source problems is cited, not proved; running time
+is not formalized; Proposition 5, Proposition 7, items 2 to 6 of the model, and the bound
+on spread requirements in Corollary 6 are not formalized.
+
+\section{Limitations}
+
+\begin{itemize}
+\item The rules encoded are FINRA 4210 and the Cboe manual's strategy-based margin. House
+  rules and portfolio margin are out of scope, and interpretation questions Q1 to Q7 are
+  policies, not settled readings.
+\item Every benchmark book is generated; no real account data was used.
+\item At 5,000 series the order p99s exceed 50\,ms.
+\item Results can differ across platforms, since floating-point sums depend on the
+  compiler and CPU; the checker's total is exact decimal arithmetic.
+\end{itemize}
+
+\end{document}

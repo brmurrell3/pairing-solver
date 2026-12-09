@@ -346,3 +346,5 @@ The 37 ms is one roll of 20; at 1,000 positions every benchmarked order is under
 
 **Lean (milestone 4, a bounded attempt).** Proved, with only the standard axioms (`AxiomCheck.lean`): `Corollary6Pricing.lean`, the pricing step of Corollary 6 (prices positive, at most the underlying, above intrinsic value, falling, strictly convex on any three strikes; R3 charges every uncovered short at least `u`; the long premiums are at most `u/ρ`); `Formulation.lean`, proofs.md Item 1 (the payoff is least at zero or a strike, calls and puts). *Not attempted:* the rest of the formulation (Items 2 to 6) and the bound on spread requirements in Corollary 6; each needs the solver's model stated in Lean first, which is far beyond a bounded attempt.
 
+**Report (milestone 4).** `docs/report/report.tex` (`latexmk -pdf docs/report/report.tex`), four pages: the problem, the model, the solver, the 2026-12-09 results, the hardness drafts with their caveats (unreviewed, novelty not established), and limitations. The PDF is on the project page, not in the repository.
+
