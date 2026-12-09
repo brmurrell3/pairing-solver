@@ -25,7 +25,9 @@ struct Oracle {
     double seconds;
 };
 
-inline Oracle highs(const Model& m, bool integer, double time_limit = lp_infinity) {
+// mip_rel_gap = 0 (the default) makes HiGHS prove optimality; the benchmark also runs it at
+// the solver's own 1% to compare like with like.
+inline Oracle highs(const Model& m, bool integer, double time_limit = lp_infinity, double mip_rel_gap = 0.0) {
     HighsLp lp;
     lp.num_col_ = m.lp.cols();
     lp.num_row_ = m.lp.rows();
@@ -57,7 +59,7 @@ inline Oracle highs(const Model& m, bool integer, double time_limit = lp_infinit
     h.setOptionValue("primal_feasibility_tolerance", 1e-10);
     h.setOptionValue("dual_feasibility_tolerance", 1e-10);
     h.setOptionValue("mip_feasibility_tolerance", 1e-10);
-    h.setOptionValue("mip_rel_gap", 0.0);
+    h.setOptionValue("mip_rel_gap", mip_rel_gap);
     h.setOptionValue("mip_abs_gap", 1e-7);
     if (time_limit < lp_infinity) h.setOptionValue("time_limit", time_limit);
     if (h.passModel(lp) != HighsStatus::kOk) throw std::runtime_error("HiGHS rejected the model");

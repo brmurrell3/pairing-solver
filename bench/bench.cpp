@@ -337,37 +337,81 @@ void batch_table(const RuleSet& r) {
 
 #ifdef PAIRING_BENCH_HIGHS
 void highs_table(const RuleSet& r) {
-    std::cout << "## Against HiGHS\n\n"
-              << "The same models handed to HiGHS 1.16 (one thread, `mip_rel_gap = 0`, a 120 s limit per model). The "
-                 "solver runs with its defaults and a budget of 3,000 nodes. Above HiGHS is the solver's requirement over "
-                 "HiGHS's optimum.\n\n"
-              << "| Books | Count | Solver: median | max | HiGHS: median | max | HiGHS hit its limit | Above HiGHS: mean | "
-                 "max |\n|---|---|---|---|---|---|---|---|---|\n";
     struct Set {
         std::string name;
         std::vector<Portfolio> books;
+        int series = 0;
     };
     std::vector<Set> sets;
     {
-        Set s{"retail", {}};
+        Set s{"retail", {}, 0};
         for (auto& c : family("retail", 200, 1'001)) s.books.push_back(c.p);
         sets.push_back(std::move(s));
     }
-    for (int n : {10, 30, 100}) {
-        Set s{"market maker, " + std::to_string(n) + " series", {}};
+    for (int n : {10, 30, 100, 300, 1000, 5000}) {
+        Set s{"market maker, " + std::to_string(n) + " series", {}, n};
         std::mt19937_64 rng(5'000 + n);
-        for (int k = 0; k < (n == 100 ? 10 : 30); ++k) s.books.push_back(books::market_maker(rng, n));
+        const int count = n <= 30 ? 30 : n == 100 ? 10 : n == 300 ? 5 : 1;
+        for (int k = 0; k < count; ++k) s.books.push_back(books::market_maker(rng, n));
         sets.push_back(std::move(s));
     }
+
+    std::cout << "## Against HiGHS\n\n"
+              << "The same models handed to HiGHS 1.16 (one thread, a 120 s limit per model). Solver times include "
+                 "building the model; HiGHS times are its `run()` alone, presolve included. The solver runs with its "
+                 "defaults and a budget of 3,000 nodes.\n\n"
+              << "### Both stopping at 1%\n\n"
+              << "HiGHS with `mip_rel_gap = 0.01`, the solver with its default `rel_gap` of 1%: each may stop once its "
+                 "answer is proven within 1% of optimal. Speedup is the median over books of HiGHS's time over the "
+                 "solver's, among books whose model has columns. Against HiGHS is the solver's requirement relative to HiGHS's (negative: lower).\n\n"
+              << "| Books | Count | Solver: median | max | HiGHS: median | max | HiGHS hit its limit | Speedup: median | "
+                 "min | Against HiGHS: mean | max |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (const auto& set : sets) {
-        Stats ours, theirs, above;
+        Stats ours, theirs, speedup, diff;
         int limited = 0;
         for (const auto& p : set.books) {
             SolveOptions o;
             o.node_limit = 3000;
             auto t0 = std::chrono::steady_clock::now();
             Solution s = solve(p, r, o);
-            ours.add(seconds_since(t0));
+            const double t = seconds_since(t0);
+            ours.add(t);
+            Model m = build_model(p, r, o);
+            oracle::Oracle h = oracle::highs(m, true, 120, 0.01);
+            theirs.add(h.seconds);
+            if (h.status != HighsModelStatus::kOptimal) {
+                ++limited;
+                continue;
+            }
+            if (m.lp.cols() > 0) speedup.add(h.seconds / std::max(t, 1e-9));  // no model: HiGHS does not run
+            diff.add((dollars(s.total) - h.objective) / std::max(1.0, h.objective));
+        }
+        std::cout << "| " << set.name << " | " << set.books.size() << " | " << ms(ours.quantile(0.5)) << " | "
+                  << ms(ours.max()) << " | " << ms(theirs.quantile(0.5)) << " | " << ms(theirs.max()) << " | " << limited
+                  << " | " << num(speedup.quantile(0.5)) << "x | " << num(speedup.v.empty() ? 0 : *std::min_element(speedup.v.begin(), speedup.v.end()))
+                  << "x | " << pct(diff.mean(), 3) << " | " << pct(diff.max(), 3) << " |\n";
+    }
+
+    std::cout << "\n### Against HiGHS's proven optimum\n\n"
+              << "HiGHS with `mip_rel_gap = 0`, so its value is optimal; the solver at its default 1% and at 0.1%. "
+                 "Above optimum is the solver's requirement over HiGHS's.\n\n"
+              << "| Books | Count | HiGHS exact: median | max | HiGHS hit its limit | Solver 1%: median | Above optimum: "
+                 "mean | max | Solver 0.1%: median | Above optimum: mean | max |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+    for (const auto& set : sets) {
+        if (set.series > 100) continue;
+        Stats theirs, t1, t01, a1, a01;
+        int limited = 0;
+        for (const auto& p : set.books) {
+            SolveOptions o;
+            o.node_limit = 3000;
+            auto t0 = std::chrono::steady_clock::now();
+            Solution s1 = solve(p, r, o);
+            t1.add(seconds_since(t0));
+            SolveOptions o01 = o;
+            o01.rel_gap = 0.001;
+            t0 = std::chrono::steady_clock::now();
+            Solution s01 = solve(p, r, o01);
+            t01.add(seconds_since(t0));
             Model m = build_model(p, r, o);
             oracle::Oracle h = oracle::highs(m, true, 120);
             theirs.add(h.seconds);
@@ -375,11 +419,13 @@ void highs_table(const RuleSet& r) {
                 ++limited;
                 continue;
             }
-            above.add((dollars(s.total) - h.objective) / std::max(1.0, h.objective));
+            a1.add((dollars(s1.total) - h.objective) / std::max(1.0, h.objective));
+            a01.add((dollars(s01.total) - h.objective) / std::max(1.0, h.objective));
         }
-        std::cout << "| " << set.name << " | " << set.books.size() << " | " << ms(ours.quantile(0.5)) << " | "
-                  << ms(ours.max()) << " | " << ms(theirs.quantile(0.5)) << " | " << ms(theirs.max()) << " | " << limited
-                  << " | " << pct(above.mean(), 3) << " | " << pct(above.max(), 3) << " |\n";
+        std::cout << "| " << set.name << " | " << set.books.size() << " | " << ms(theirs.quantile(0.5)) << " | "
+                  << ms(theirs.max()) << " | " << limited << " | " << ms(t1.quantile(0.5)) << " | " << pct(a1.mean(), 3)
+                  << " | " << pct(a1.max(), 3) << " | " << ms(t01.quantile(0.5)) << " | " << pct(a01.mean(), 3) << " | "
+                  << pct(a01.max(), 3) << " |\n";
     }
     std::cout << "\nCases where HiGHS hit its limit are left out of the comparison columns.\n\n";
 }
