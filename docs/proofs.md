@@ -6,8 +6,8 @@ with items 3 and 6, which the others lean on. The rule references are to
 numerically. The sections after item 6 are the other Phase 4 results: integrality, compact
 straddles, the strike dynamic program, and hardness (Theorems 1 to 4, Propositions 5 and
 7, Corollary 6), which `tools/check_hardness.py` and `tools/check_approx_expiry.py` check
-by exhaustive search on small instances. Theorems 1 to 4, and the gap lemmas behind
-Corollary 6, are also proved in Lean 4 (`lean/`). The hardness results have not been
+by exhaustive search on small instances. Theorems 1 to 4, the gap lemmas and pricing step
+behind Corollary 6, and Item 1 are also proved in Lean 4 (`lean/`). The hardness results have not been
 independently reviewed, and their novelty is not established ("Hardness", Status).
 
 ## Setting
@@ -53,6 +53,10 @@ before the solve.
 
 Without balance the claim fails: a lone long call has `P(S) = n (S − K)⁺`, which is
 unbounded, and a lone short call has no minimum. R1 d rules both out.
+
+**Lean.** `Formulation.strike_check` (lean/) proves the claim with `0` added to the
+candidates, for calls that are not net short and any puts; put balance, which makes `0`
+redundant, is not used there.
 
 ## Item 5: the payoff is a walk along the strikes
 
@@ -346,8 +350,8 @@ is checked by exhaustive search on small instances ("Checks" below), which tests
 constructions and cannot prove them. The correctness and size of the reductions of
 Theorems 1 to 4 are machine-checked in Lean 4 ([lean/](../lean/README.md)); the
 NP-completeness of the source problems is cited there, not proved. Proposition 5 is not
-formalized. Corollary 6 and Proposition 7 were added on 2026-11-27; of them only the gap
-lemmas behind Corollary 6 are machine-checked, and both are checked by exhaustive search.
+formalized. Corollary 6 and Proposition 7 were added on 2026-11-27; of them the gap
+lemmas and the pricing step of Corollary 6 are machine-checked (2026-12-09 for the pricing), and both are checked by exhaustive search.
 
 **Questions.**
 (a) Matsypura and Timkovsky write that "the complexity status of the problem with offsets
@@ -805,8 +809,9 @@ With numbers of polynomially many digits, the same argument rules out a factor
 and are strictly convex, so no vertical or butterfly is free, but they are not a realistic
 chain: every strike is out of the money and every premium is
 tiny. The gap lemma (zero or at least `μ`) is machine-checked for Theorems 1 and 2
-(`N3DM.theorem1_gap`, `theorem2_three_gap`, `theorem2_four_gap`); the pricing step is
-not, and `tools/check_approx_expiry.py` checks the whole corollary on small instances.
+(`N3DM.theorem1_gap`, `theorem2_three_gap`, `theorem2_four_gap`), and so is the pricing
+step (`Corollary6.*`, from 2026-12-09). The bound `μ` on spread requirements is not, and
+`tools/check_approx_expiry.py` checks the whole corollary on small instances.
 
 ### Proposition 7: one group with several expirations
 

@@ -4,6 +4,8 @@ public import PairingHardness.Theorem1
 public import PairingHardness.Theorem2Four
 public import PairingHardness.Theorem4
 public import PairingHardness.Approx
+public import PairingHardness.Corollary6Pricing
+public import PairingHardness.Formulation
 
 /-!
 # Hardness of pairing, machine-checked
@@ -26,4 +28,8 @@ folder for what is proved and what is assumed.
 * `PairingHardness.N3DM.theorem1_gap`, `PairingHardness.N3DM.theorem2_three_gap`,
   `PairingHardness.N3DM.theorem2_four_gap`: when every positive requirement is at least
   `μ > 0`, a source instance with no matching has no pairing below `μ` (Corollary 6).
+* `PairingHardness.Corollary6`: the corollary's prices are valid and strictly convex, R3
+  charges every uncovered short at least `u`, and the long premiums are at most `u / ρ`.
+* `PairingHardness.Formulation.strike_check`: a group's payoff is least at zero or a strike
+  (proofs.md Item 1).
 -/

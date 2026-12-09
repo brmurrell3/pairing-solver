@@ -23,6 +23,17 @@ open PairingHardness
 #print axioms N3DM.theorem1_gap
 #print axioms N3DM.theorem2_three_gap
 #print axioms N3DM.theorem2_four_gap
+#print axioms Corollary6.price_pos
+#print axioms Corollary6.price_le
+#print axioms Corollary6.price_le_und
+#print axioms Corollary6.price_gt_intrinsic
+#print axioms Corollary6.price_strictAnti
+#print axioms Corollary6.price_strictConvex
+#print axioms Corollary6.r3_ge
+#print axioms Corollary6.premiums_le
+#print axioms Corollary6.separates
+#print axioms Formulation.strike_check
+#print axioms Formulation.inf_points_le
 
 /-- The example of docs/proofs.md, Theorem 1: `a = (1, 2)`, `b = (3, 1)`, `c = (3, 4)`,
 `B = 7`, so `W = 7` and `M = 84`. -/

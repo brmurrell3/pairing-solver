@@ -23,6 +23,8 @@ positive numbers in each of `A`, `B`, `C` and a positive bound):
 | `subsetSum_iff_kSubsetSum` | Subset sum reduces to `k`-subset sum, by the replacement in Theorem 4's text. |
 | `KSubsetSumInstance.theorem4` | For positive numbers, `k ≥ 2` and `T ≤ Σa`: exactly `k` of them sum to `T` exactly when one group costs at most `R`, with every uncovered requirement computed by R3 at stock rates (`r3Call`) from the call prices `C(K) = 2k + (K_top − K)/(2k)`. `price_valid` and `price_antitone`: those prices are positive, at most the underlying, at least intrinsic value, falling in the strike and affine. |
 | `SubsetSumInstance.size`, `KSubsetSumInstance.size` | `2n + 1` contracts, at strikes from 1 to `T + 1` and from `2S` to `2S + V`. |
+| `Corollary6.price_pos`, `price_le`, `price_le_und`, `price_gt_intrinsic`, `price_strictAnti`, `price_strictConvex`, `r3_ge`, `premiums_le`, `separates` | Corollary 6's pricing step: with `S = 10u`, strikes at or above `S` and `C(K) = π(1 + ((K_top − K)/(K_top − K_bottom))²)`, `π = u/(4nρ)`, the prices are positive, at most `2π` and the underlying, above intrinsic value, falling, and strictly convex on any three strikes; R3 at stock rates charges an uncovered short at least `S/10 = u`; `2n` longs cost at most `u/ρ`; so `L + u ≥ (1 + ρ)L`. |
+| `Formulation.strike_check`, `Formulation.inf_points_le` | proofs.md Item 1, "evaluating at strikes is exact": for calls and puts with strikes `≥ 0` whose calls are not net short, the payoff at expiration over all prices `S ≥ 0` is least at `0` or at a strike. |
 | `N3DM.theorem1_gap`, `N3DM.theorem2_three_gap`, `N3DM.theorem2_four_gap` | The gap behind Corollary 6: if every positive spread requirement and every uncovered requirement is at least `μ > 0`, then on a source instance with no matching every pairing of the instance requires at least `μ`. `Pairing.requirement_eq_zero_or_ge` is the general step. |
 
 `AxiomCheck.lean` prints the axioms each result uses (only `propext`, `Classical.choice`
@@ -40,9 +42,11 @@ and `Quot.sound`, no `sorryAx`) and checks the example of Theorem 1 by `decide`.
   (`T ≤ a_i` for some `i`; `k < 2` or `T > Σa`); `subsetSum_iff_filter` covers the first.
 - **Membership in NP** is not formalized. The hardness, which is what the results are used
   for, does not need it.
-- **Corollary 6's pricing step**: that the shifted, small-premium prices are valid, that R3
-  charges every short at least `μ`, and that the long premiums are at most `μ / ρ`. The
-  Lean statements take `μ` as a hypothesis on the requirements.
+- **Corollary 6's bound on spreads**: that every positive spread requirement on the
+  instance is at least `u` (`M − W + 3` under the named spreads, `1` under a leg limit). The
+  pricing step is proved (`Corollary6.*`); the gap theorems take `μ` as a hypothesis.
+- **Item 1 without zero**: under put balance the payoff is constant below the lowest
+  strike, so the candidate `0` is redundant. `Formulation` keeps `0` as a candidate.
 - **Proposition 7** (one group with several expirations) is not formalized.
 - **Proposition 5** (a dynamic program for butterflies and condors on adjacent strikes) is not
   formalized. It is an algorithm with a 12-counter state, and proofs.md gives it as a sketch;
