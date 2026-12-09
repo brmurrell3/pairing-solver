@@ -788,7 +788,7 @@ namespace {
 // search finds nothing better, carried is the answer.
 Solution solve_model(const Portfolio& p, const RuleSet& r, const SolveOptions& o, const Model& m, DualSimplex* simplex,
                      const std::vector<double>* start, std::vector<double>* x, const std::vector<double>* guide = nullptr,
-                     const Solution* carried = nullptr, LpSolution* root_lp = nullptr) {
+                     const Solution* carried = nullptr, LpSolution* root_lp = nullptr, bool batch_warm = false) {
     // Integer assignments cost whole micro-dollars, so a node that cannot beat the
     // incumbent by half of one cannot beat it at all; the relative term absorbs LP rounding.
     double scale = std::fabs(dollars(m.constant));
@@ -801,6 +801,7 @@ Solution solve_model(const Portfolio& p, const RuleSet& r, const SolveOptions& o
     else mo.start.assign(m.lp.cols(), 0.0);  // everything standalone is always feasible
     mo.priority = m.priority;
     mo.root_basis = o.warm_start;
+    mo.root_norms = batch_warm;
     if (guide) {
         mo.guide = *guide;
         for (double& v : mo.guide) v = std::round(v);  // only integer columns read it
@@ -1031,7 +1032,7 @@ Solution solve(const Portfolio& p, const RuleSet& r, const SolveOptions& o) {
     std::vector<int> original;
     const Portfolio q = canonical(p, &original);
     Model m = build_model(q, r, o);
-    Solution s = solve_model(q, r, o, m, nullptr, nullptr, nullptr);
+    Solution s = solve_model(q, r, o, m, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true);
     bool identity = true;
     for (std::size_t k = 0; k < original.size(); ++k) identity &= original[k] == static_cast<int>(k);
     if (identity) return s;

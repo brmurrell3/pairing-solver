@@ -764,6 +764,34 @@ void tight_gap_quality() {
     }
 }
 
+// Accounts on one chain differ only in sizes, so each can start from the previous
+// account's root basis (with exact steepest-edge weights). The answer must not move.
+void batch_warm_start() {
+    std::mt19937_64 rng(5'230'000);
+    for (int b = 0; b < 12; ++b) {
+        gen::Shape shape;
+        shape.min_series = 6;
+        shape.max_series = 24;
+        shape.max_quantity = 8;
+        shape.adjusted = b % 3 == 0;
+        const Portfolio base = gen::portfolio(rng, shape);
+        RuleSet rr = gen::rules(rng, ExpiryRule::pairwise);
+        LpBasis basis;
+        for (int a = 0; a < 25; ++a) {
+            Portfolio p = base;
+            for (auto& l : p.options) l.quantity = (l.quantity > 0 ? 1 : -1) * gen::uniform_int(rng, 1, 12);
+            SolveOptions warm = exact;
+            warm.warm_start = basis;
+            Solution w = solve(p, rr, warm);
+            Solution c = solve(p, rr, exact);
+            basis = w.root_basis;
+            CHECK(w.status == MipStatus::optimal);
+            CHECK_EQ(w.total, c.total);
+            CHECK_EQ(w.total, check_solution(p, rr, w));
+        }
+    }
+}
+
 }  // namespace
 
 int run_solver_tests() {
@@ -786,6 +814,7 @@ int run_solver_tests() {
     run("hypersparse_factor", hypersparse_factor);
     run("book_fast_paths", book_fast_paths);
     run("tight_gap_quality", tight_gap_quality);
+    run("batch_warm_start", batch_warm_start);
     ::check::context().clear();
     return groups;
 }

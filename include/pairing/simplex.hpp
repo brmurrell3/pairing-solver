@@ -60,6 +60,9 @@ public:
     // An empty start continues from the current basis: the slack basis on the first call,
     // otherwise the previous solve's.
     LpSolution solve(const LpBasis& start = {});
+    // Loads a basis from another solve with exact dual steepest-edge weights (one btran
+    // per row), which solve(start) skips: worth it once per warm start, not per dive step.
+    void warm_start(const LpBasis& b);
     // Pivots a solve may take before it returns iteration_limit (default: no limit beyond
     // the built-in 200,000).
     void set_iteration_limit(int limit) { iteration_limit_ = limit; }
@@ -204,6 +207,9 @@ struct MipOptions {
     // A basis to start the root from (empty: the slack basis), such as another account's
     // root basis on the same model shape (spec §3.2). Ignored if its size does not match.
     LpBasis root_basis;
+    // Recompute exact steepest-edge weights for root_basis (one btran per row). Pays off
+    // for a batch of same-shape accounts; a Book's mapped bases are too close to optimal.
+    bool root_norms = false;
 };
 
 struct MipSolution {

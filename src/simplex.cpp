@@ -786,6 +786,17 @@ void DualSimplex::load(const LpBasis& b) {
     refactor();
 }
 
+void DualSimplex::warm_start(const LpBasis& b) {
+    load(b);
+    for (int r = 0; r < m_; ++r) {
+        factor_.btran_sparse(r, btran_c_, rho_, rho_idx_, fwork_);
+        double s = 0;
+        for (int i : rho_idx_) s += rho_[i] * rho_[i];
+        norm_[r] = std::max(s, 1e-12);
+        clear_sparse(rho_, rho_idx_);
+    }
+}
+
 LpSolution DualSimplex::finish(LpStatus status, int iterations) const {
     LpSolution s;
     s.status = status;
@@ -1486,6 +1497,10 @@ MipSolution branch_and_bound(DualSimplex& simplex, const Lp& lp, const std::vect
         load(current.changes);
         const bool warm = root && o.root_basis.head.size() == static_cast<std::size_t>(lp.rows()) &&
                           o.root_basis.state.size() == static_cast<std::size_t>(lp.rows() + lp.cols());
+        // A loaded basis starts with unit steepest-edge weights. On 100-series batches,
+        // exact ones cut the warm root from 81.5 to 73.4 pivots and turn a 9% loss against
+        // a cold start into a small gain (docs/plan.md, Phase 10).
+        if (warm && o.root_norms) simplex.warm_start(o.root_basis);
         LpSolution sol = simplex.solve(warm ? o.root_basis : LpBasis{});
         ++out.nodes;
         out.iterations += sol.iterations;
