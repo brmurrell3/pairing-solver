@@ -68,6 +68,7 @@ jobs:
         run: >
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DPAIRING_WARNINGS_AS_ERRORS=ON
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -O1"
+          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -O1"
 
       - name: Build
         run: cmake --build build-asan -j
