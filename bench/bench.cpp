@@ -188,7 +188,9 @@ void timing_table(const RuleSet& r) {
 // the first 20 of each kind are also solved cold, to compare totals.
 void orders_table(const RuleSet& r) {
     std::cout << "## Pre-trade check\n\n"
-              << "One market-maker book per size, held in a `Book` and solved once with the defaults (`rel_gap` 1%, 3,000 "
+              << "One market-maker book per size (and two 1,000-series books on a skewed chain: strikes $1 to $25 apart, 14 "
+                 "expirations out to two years, marks from a skewed volatility surface; one of American equity options with "
+                 "stock, one of European index options), held in a `Book` and solved once with the defaults (`rel_gap` 1%, 3,000 "
                  "nodes). Each order is priced from the book's optimum with `Book::what_if`. A resize adds or removes 1 to 10 "
                  "contracts of a held series without closing it; a new series is a series the book does not hold; a close "
                  "sells or buys back a whole position. The last three are orders of several legs (`Book::what_if(Order)`): four held "
@@ -197,12 +199,16 @@ void orders_table(const RuleSet& r) {
                  "after the order, relative to it, over the first 20 orders of each kind (10 at 5,000 series). Bounds is `Book::bounds`, "
                  "a lower bound from the warm continuous relaxation and an upper bound from the book's pairing carried "
                  "over; its band is (upper - lower) / upper.\n\n"
-              << "| Series | Book solve | Order | Orders | Median | p90 | p99 | Max | Against cold: mean | min | max | "
+              << "| Book | Book solve | Order | Orders | Median | p90 | p99 | Max | Against cold: mean | min | max | "
                  "Bounds: median | max | band median | band p90 |\n"
                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
-    for (int n : {100, 300, 1000, 5000}) {
-        std::mt19937_64 rng(5'000 + n);  // the timing table's first book of this size
-        Portfolio p = books::market_maker(rng, n);
+    // The last two rows are 1,000-series books on the skewed chain (books::skewed).
+    const int rows[] = {100, 300, 1000, 5000, -1000, -1001};
+    for (int row : rows) {
+        const int n = row < 0 ? 1000 : row;
+        std::mt19937_64 rng(row < 0 ? 8'000 - row : 5'000 + n);  // market maker: the timing table's first book
+        Portfolio p = row < 0 ? books::skewed(rng, n, row == -1001) : books::market_maker(rng, n);
+        const std::string label = row == -1000 ? "1000 skewed" : row == -1001 ? "1000 skewed index" : std::to_string(n);
         SolveOptions o;
         o.node_limit = 3000;
         auto t0 = std::chrono::steady_clock::now();
@@ -280,7 +286,7 @@ void orders_table(const RuleSet& r) {
                     diff.add((dollars(w.total) - cold) / cold);
                 }
             }
-            std::cout << "| " << n << " | " << ms(book_s) << " | " << names[kind] << " | " << count[kind] << " | "
+            std::cout << "| " << label << " | " << ms(book_s) << " | " << names[kind] << " | " << count[kind] << " | "
                       << ms(t.quantile(0.5)) << " | " << ms(t.quantile(0.9)) << " | " << ms(t.quantile(0.99)) << " | "
                       << ms(t.max()) << " | " << pct(diff.mean(), 4) << " | " << pct(*std::min_element(diff.v.begin(), diff.v.end()), 4)
                       << " | " << pct(diff.max(), 4) << " | " << ms(bt.quantile(0.5)) << " | " << ms(bt.max()) << " | "
