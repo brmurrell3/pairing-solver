@@ -20,6 +20,10 @@ namespace {
 const SolveOptions exact{1, 0};  // hand cases compare exact optima
 
 Money usd(double d) { return Money::dollars(d); }
+bool same_series_for_test(const Option& a, const Option& b) {
+    return a.underlying == b.underlying && a.type == b.type && a.strike == b.strike && a.expiry == b.expiry &&
+           a.style == b.style && a.listing == b.listing && a.deliverable == b.deliverable && a.product == b.product;
+}
 double dollars_of(Money m) { return static_cast<double>(m.micros()) / Money::per_dollar; }
 
 bool near(double a, double b, double tol = 1e-9) { return std::fabs(a - b) <= tol * std::max(1.0, std::fabs(b)); }
@@ -876,6 +880,101 @@ void book_packages() {
     CHECK(checked > 400);
 }
 
+// Seeded stress: extreme inputs (penny and zero marks, $10,000 strikes, 10,000-contract
+// sizes, 10/50/100/150-share deliverables, European and American, LEAPS, OTC longs) and
+// long random sequences of what_if, bounds, fill, update_marks, sign flips and closes down
+// to an empty book. Nothing may throw; every answer is finite, priced by the checker,
+// within its bounds and never above every position standalone. The sanitizer build runs it.
+void stress() {
+    std::mt19937_64 rng(5'250'000);
+    auto money = [&](long lo_cents, long hi_cents) { return gen::cents(gen::uniform_int(rng, lo_cents, hi_cents)); };
+    const std::int64_t deliverables[] = {10, 50, 100, 150};
+    int steps = 0;
+    for (int b = 0; b < 60; ++b) {
+        gen::Shape shape;
+        shape.min_series = 2;
+        shape.max_series = 10;
+        shape.max_quantity = 5;
+        shape.adjusted = true;
+        shape.minis = true;
+        Portfolio p = gen::portfolio(rng, shape);
+        if (p.options.empty()) continue;
+        for (auto& l : p.options) {
+            if (gen::uniform_01(rng) < 0.15) l.value = gen::uniform_01(rng) < 0.5 ? Money{} : usd(0.01);
+            if (gen::uniform_01(rng) < 0.1) l.option.strike = usd(10'000);
+            if (gen::uniform_01(rng) < 0.1) l.quantity *= 2'000;
+        }
+        p = canonical(p);  // duplicates from the edits above are merged by series below
+        Portfolio q;
+        q.market = p.market;
+        q.stock = p.stock;
+        for (const auto& l : p.options) {
+            bool merged = false;
+            for (auto& m : q.options)
+                if (same_series_for_test(m.option, l.option)) {
+                    m.quantity += l.quantity;
+                    merged = true;
+                }
+            if (!merged) q.options.push_back(l);
+        }
+        std::erase_if(q.options, [](const OptionLeg& l) { return l.quantity == 0; });
+        RuleSet rr = gen::rules(rng, b % 2 ? ExpiryRule::pairwise : ExpiryRule::nearest_long);
+        SolveOptions opt;
+        opt.node_limit = 2'000;
+        Book book(q, rr, opt);
+        for (int t = 0; t < 60; ++t, ++steps) {
+            const auto& cur = book.portfolio().options;
+            Order order;
+            const int legs = gen::uniform_int(rng, 0, 3);
+            for (int l = 0; l < legs; ++l) {
+                OptionLeg leg;
+                if (!cur.empty() && gen::uniform_01(rng) < 0.6) {
+                    leg = cur[gen::uniform_int(rng, 0, static_cast<int>(cur.size()) - 1)];
+                    const int mode = gen::uniform_int(rng, 0, 3);
+                    leg.quantity = mode == 0   ? -leg.quantity                                    // close
+                                   : mode == 1 ? -2 * leg.quantity                                // flip
+                                               : gen::uniform_int(rng, -20, 20);                  // resize either way
+                    if (mode == 3) leg.value = money(0, 50'000);
+                } else {
+                    leg.option.underlying = q.options.empty() ? "XYZ" : q.options.front().option.underlying;
+                    leg.option.product = q.options.empty() ? ProductClass::equity : q.options.front().option.product;
+                    leg.option.type = gen::uniform_01(rng) < 0.5 ? OptionType::call : OptionType::put;
+                    leg.option.strike = gen::uniform_01(rng) < 0.05 ? usd(10'000) : money(100, 30'000);
+                    leg.option.expiry = gen::uniform_01(rng) < 0.3 ? Date{2028, 1, 21} : Date{2026, 3, 20};
+                    leg.option.style = gen::uniform_01(rng) < 0.3 ? Style::european : Style::american;
+                    leg.option.deliverable = deliverables[gen::uniform_int(rng, 0, 3)];
+                    leg.quantity = gen::uniform_int(rng, -10'000, 10'000);
+                    leg.value = gen::uniform_01(rng) < 0.1 ? Money{} : money(1, 20'000);
+                    if (gen::uniform_01(rng) < 0.05 && leg.quantity > 0) leg.option.listing = Listing::otc;
+                }
+                if (leg.quantity < 0 && leg.option.listing != Listing::listed) continue;
+                order.options.push_back(leg);
+            }
+            if (gen::uniform_01(rng) < 0.15) order.stock_shares = 100 * gen::uniform_int(rng, -5, 5);
+            const int action = gen::uniform_int(rng, 0, 9);
+            if (action == 0) {
+                Market m = book.portfolio().market;
+                m.underlying = money(100, 30'000);
+                book.update_marks(m, cur.empty() ? std::vector<OptionLeg>{} : std::vector<OptionLeg>{cur.front()});
+            } else if (action <= 2) {
+                book.fill(order);
+            } else {
+                const Solution w = book.what_if(order);
+                const Book::OrderBounds bd = book.bounds(order);
+                CHECK(std::isfinite(w.lp_bound) && std::isfinite(bd.lower));
+                CHECK(w.total <= w.all_standalone || w.all_standalone == Money{});
+                CHECK(bd.lower <= dollars_of(w.total) * (1 + 1e-7) + 1e-4);
+                CHECK(bd.upper >= w.total || w.status != MipStatus::optimal);
+            }
+            Solution s = book.solution();
+            CHECK(s.total >= Money{});
+            CHECK(s.total <= s.all_standalone || s.all_standalone == Money{});
+            CHECK_EQ(s.total, check_solution(book.portfolio(), rr, s));
+        }
+    }
+    CHECK(steps >= 3'000);
+}
+
 }  // namespace
 
 int run_solver_tests() {
@@ -900,6 +999,7 @@ int run_solver_tests() {
     run("tight_gap_quality", tight_gap_quality);
     run("batch_warm_start", batch_warm_start);
     run("book_packages", book_packages);
+    run("stress", stress);
     ::check::context().clear();
     return groups;
 }

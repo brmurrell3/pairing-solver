@@ -786,6 +786,18 @@ void DualSimplex::load(const LpBasis& b) {
     refactor();
 }
 
+void DualSimplex::reset() {
+    LpBasis b;
+    b.head.resize(m_);
+    b.state.assign(n_ + m_, at_lower);
+    for (int i = 0; i < m_; ++i) {
+        b.head[i] = n_ + i;
+        b.state[n_ + i] = basic;
+    }
+    for (int j = 0; j < n_; ++j) b.state[j] = cost_[j] >= 0 ? at_lower : at_upper;
+    load(b);
+}
+
 void DualSimplex::warm_start(const LpBasis& b) {
     load(b);
     for (int r = 0; r < m_; ++r) {
@@ -1502,6 +1514,16 @@ MipSolution branch_and_bound(DualSimplex& simplex, const Lp& lp, const std::vect
         // a cold start into a small gain (docs/plan.md, Phase 10).
         if (warm && o.root_norms) simplex.warm_start(o.root_basis);
         LpSolution sol = simplex.solve(warm ? o.root_basis : LpBasis{});
+        if (root && sol.status == LpStatus::infeasible) {
+            // From a basis carried over from another solve, the infeasibility test can be
+            // fooled on a badly scaled model (a $10,000 strike against 10,000-contract
+            // positions, found by the stress test). A margin model always has a feasible
+            // point (everything standalone), so the verdict is retried once from the slack
+            // basis; a truly infeasible model only pays a second solve.
+            out.iterations += sol.iterations;
+            simplex.reset();
+            sol = simplex.solve();
+        }
         ++out.nodes;
         out.iterations += sol.iterations;
         if (root) {

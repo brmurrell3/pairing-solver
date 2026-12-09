@@ -63,6 +63,8 @@ public:
     // Loads a basis from another solve with exact dual steepest-edge weights (one btran
     // per row), which solve(start) skips: worth it once per warm start, not per dive step.
     void warm_start(const LpBasis& b);
+    // Back to the slack basis the constructor starts from.
+    void reset();
     // Pivots a solve may take before it returns iteration_limit (default: no limit beyond
     // the built-in 200,000).
     void set_iteration_limit(int limit) { iteration_limit_ = limit; }

@@ -1366,6 +1366,10 @@ Solution Book::run(const Portfolio& q, const Model& m, DualSimplex* simplex, con
     std::optional<DualSimplex> local;
     if (!simplex) simplex = &local.emplace(m.lp);
     LpSolution lp = simplex->solve(back ? LpBasis{} : warm);
+    if (lp.status == LpStatus::infeasible) {  // as in branch_and_bound's root: retry from the slack basis
+        simplex->reset();
+        lp = simplex->solve();
+    }
     if (back) simplex->restore(std::move(*back));
     if (lp.status != LpStatus::optimal) throw std::runtime_error("the relaxation did not solve");
     Solution s;
