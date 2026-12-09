@@ -14,8 +14,14 @@ if(PAIRING_WARNINGS_AS_ERRORS)
   list(APPEND PAIRING_WARNINGS -Werror)
 endif()
 
-# Installed locally (Homebrew: tomlplusplus 3.4.0); nothing is fetched.
-find_package(tomlplusplus 3.4 REQUIRED)
+# toml++ reads rule files (src/rules_toml.cpp) and the fixtures; nothing else needs it. Off
+# gives a library with no dependencies (parse_rules and load_rules are then left out) and
+# skips the tests, which read fixtures.
+option(PAIRING_ENABLE_TOML "Rule files and tests through toml++" ON)
+if(PAIRING_ENABLE_TOML)
+  # Installed locally (Homebrew: tomlplusplus 3.4.0); nothing is fetched.
+  find_package(tomlplusplus 3.4 REQUIRED)
+endif()
 
 add_library(pairing
   src/money.cpp
@@ -29,29 +35,34 @@ add_library(pairing
   src/dp.cpp
 )
 target_include_directories(pairing PUBLIC include)
-target_link_libraries(pairing PRIVATE tomlplusplus::tomlplusplus)
 target_compile_options(pairing PRIVATE ${PAIRING_WARNINGS})
+if(PAIRING_ENABLE_TOML)
+  target_sources(pairing PRIVATE src/rules_toml.cpp)
+  target_link_libraries(pairing PRIVATE tomlplusplus::tomlplusplus)
+endif()
 
 enable_testing()
 
-add_executable(pairing_tests
-  tests/main.cpp
-  tests/unit.cpp
-  tests/fixtures.cpp
-  tests/solver.cpp
-  tests/exhaustive.cpp
-)
-target_link_libraries(pairing_tests PRIVATE pairing tomlplusplus::tomlplusplus)
-target_compile_definitions(pairing_tests PRIVATE PAIRING_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
-target_compile_options(pairing_tests PRIVATE ${PAIRING_WARNINGS})
+if(PAIRING_ENABLE_TOML)
+  add_executable(pairing_tests
+    tests/main.cpp
+    tests/unit.cpp
+    tests/fixtures.cpp
+    tests/solver.cpp
+    tests/exhaustive.cpp
+  )
+  target_link_libraries(pairing_tests PRIVATE pairing tomlplusplus::tomlplusplus)
+  target_compile_definitions(pairing_tests PRIVATE PAIRING_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
+  target_compile_options(pairing_tests PRIVATE ${PAIRING_WARNINGS})
 
-add_test(NAME unit COMMAND pairing_tests unit)
-add_test(NAME cboe_manual
-  COMMAND pairing_tests fixture ${CMAKE_SOURCE_DIR}/data/fixtures/cboe_manual.toml)
-add_test(NAME cboe_manual_samples
-  COMMAND pairing_tests fixture ${CMAKE_SOURCE_DIR}/data/fixtures/cboe_manual_samples.toml)
-add_test(NAME solver COMMAND pairing_tests solver)
-add_test(NAME exhaustive COMMAND pairing_tests exhaustive 1000)
+  add_test(NAME unit COMMAND pairing_tests unit)
+  add_test(NAME cboe_manual
+    COMMAND pairing_tests fixture ${CMAKE_SOURCE_DIR}/data/fixtures/cboe_manual.toml)
+  add_test(NAME cboe_manual_samples
+    COMMAND pairing_tests fixture ${CMAKE_SOURCE_DIR}/data/fixtures/cboe_manual_samples.toml)
+  add_test(NAME solver COMMAND pairing_tests solver)
+  add_test(NAME exhaustive COMMAND pairing_tests exhaustive 1000)
+endif()
 
 # Phase 3 benchmarks: build/pairing_bench > docs/benchmarks.md regenerates every table.
 add_executable(pairing_bench bench/bench.cpp)

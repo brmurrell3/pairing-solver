@@ -119,7 +119,8 @@ struct RuleSet {
     bool operator==(const RuleSet&) const = default;
 };
 
-// Keys absent from the file keep their defaults; unknown keys are errors.
+// Keys absent from the file keep their defaults; unknown keys are errors. Built only with
+// PAIRING_ENABLE_TOML (the default).
 RuleSet parse_rules(std::string_view toml_text);
 RuleSet load_rules(const std::string& path);
 

@@ -40,6 +40,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 300
 
+      - name: Library without toml++
+        run: |
+          cmake -S . -B build-notoml -DCMAKE_BUILD_TYPE=Release -DPAIRING_ENABLE_TOML=OFF -DPAIRING_WARNINGS_AS_ERRORS=ON
+          cmake --build build-notoml -j
+
       - name: Fixture and structure checks
         run: |
           python3 tools/check_fixtures.py data/fixtures/cboe_manual.toml
