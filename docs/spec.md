@@ -145,7 +145,7 @@ The project writes its own solver; it does not wrap a general-purpose one.
 2. **Structured algorithm:** a combinatorial method that uses the walk structure. The candidate is dynamic programming over strikes, with the running quantity `D` and the payoff level as state; for whole contracts it is exact. It is pseudo-polynomial, and no exact method is polynomial in the digits of the strikes unless P = NP (proofs.md, "Strike dynamic program" and "Hardness").
 3. **Reference only:** HiGHS is a test-time dependency, never shipped. It certifies optimal values for randomized differential tests against both of the above.
 
-The library is C++20, to sit behind a small C interface (handle in, flat arrays in, results out, error codes) so that Java can call it through the Foreign Function & Memory API, and Python through ctypes. The C interface is not built yet (plan.md, Release v1.2.0); today the C++ headers in `include/pairing/` are the interface.
+The library is C++20, to sit behind a small C interface (handle in, flat arrays in, results out, error codes) so that Java can call it through the Foreign Function & Memory API, and Python through ctypes. The C interface is `include/pairing/c_api.h` (built as the shared library `pairing_c`, plan.md Phase 10); `python/pairing_solver` wraps it with ctypes.
 
 ### 3.5 Out of scope for version 1
 

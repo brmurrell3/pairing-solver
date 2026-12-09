@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(pairing_solver VERSION 1.2.0 LANGUAGES CXX)
+project(pairing_solver VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,12 +33,25 @@ add_library(pairing
   src/checker.cpp
   src/greedy.cpp
   src/dp.cpp
+  src/c_api.cpp
 )
 target_include_directories(pairing PUBLIC include)
 target_compile_options(pairing PRIVATE ${PAIRING_WARNINGS})
+set_target_properties(pairing PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(PAIRING_ENABLE_TOML)
   target_sources(pairing PRIVATE src/rules_toml.cpp)
   target_link_libraries(pairing PRIVATE tomlplusplus::tomlplusplus)
+  target_compile_definitions(pairing PRIVATE PAIRING_HAS_TOML)
+endif()
+
+# The C interface (include/pairing/c_api.h) as a shared library, for ctypes and other FFIs.
+add_library(pairing_c SHARED src/c_api.cpp)
+target_link_libraries(pairing_c PRIVATE pairing)
+target_include_directories(pairing_c PUBLIC include)
+target_compile_options(pairing_c PRIVATE ${PAIRING_WARNINGS})
+if(PAIRING_ENABLE_TOML)
+  target_link_libraries(pairing_c PRIVATE tomlplusplus::tomlplusplus)
+  target_compile_definitions(pairing_c PRIVATE PAIRING_HAS_TOML)
 endif()
 
 enable_testing()
@@ -62,6 +75,20 @@ if(PAIRING_ENABLE_TOML)
     COMMAND pairing_tests fixture ${CMAKE_SOURCE_DIR}/data/fixtures/cboe_manual_samples.toml)
   add_test(NAME solver COMMAND pairing_tests solver)
   add_test(NAME exhaustive COMMAND pairing_tests exhaustive 1000)
+endif()
+
+# Compiled as C11, so the header stays C.
+add_executable(pairing_c_api_test tests/c_api_test.c)
+set_target_properties(pairing_c_api_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_link_libraries(pairing_c_api_test PRIVATE pairing_c)
+target_compile_options(pairing_c_api_test PRIVATE ${PAIRING_WARNINGS})
+add_test(NAME c_api COMMAND pairing_c_api_test)
+
+# The ctypes wrapper (python/pairing_solver) over the shared library.
+find_package(Python3 3.9 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME python COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_python.py)
+  set_tests_properties(python PROPERTIES ENVIRONMENT "PAIRING_LIB=$<TARGET_FILE:pairing_c>")
 endif()
 
 # Phase 3 benchmarks: build/pairing_bench > docs/benchmarks.md regenerates every table.
