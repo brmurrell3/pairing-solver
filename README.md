@@ -96,6 +96,10 @@ PYTHONPATH=python python3 -m pairing_solver book.json
 exposes `solve`, `greedy` and `Book`. Building with `-DPAIRING_ENABLE_TOML=OFF` gives a
 library with no dependencies (no rule files, no tests).
 
+`wasm/build.sh` compiles the solver to WebAssembly with Emscripten for the
+[browser playground](https://brendanmurrell.com/projects/pairing-solver/playground.html);
+`node wasm/test.mjs` checks it.
+
 HiGHS 1.16 or later is optional; when CMake finds it, the build adds differential tests
 against it. [CLAUDE.md](CLAUDE.md) lists every test and the sanitizer build.
 

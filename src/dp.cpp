@@ -11,6 +11,7 @@
 // only ever hurts, so states with the same (C, P') are kept as a Pareto front.
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <stdexcept>
 #include <utility>

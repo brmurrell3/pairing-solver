@@ -76,3 +76,12 @@ jobs:
       # About three minutes for solver and exhaustive on an M3 Max; the runner is slower.
       - name: Test
         run: ctest --test-dir build-asan -E highs --output-on-failure --timeout 1200
+
+  wasm:
+    # The browser playground's module: build it and check known answers under Node.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - run: wasm/build.sh
+      - run: node wasm/test.mjs
