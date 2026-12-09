@@ -8,6 +8,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+option(PAIRING_WARNINGS_AS_ERRORS "Fail the build on compiler warnings (CI sets this)" OFF)
+set(PAIRING_WARNINGS -Wall -Wextra -Wpedantic)
+if(PAIRING_WARNINGS_AS_ERRORS)
+  list(APPEND PAIRING_WARNINGS -Werror)
+endif()
+
 # Installed locally (Homebrew: tomlplusplus 3.4.0); nothing is fetched.
 find_package(tomlplusplus 3.4 REQUIRED)
 
@@ -24,7 +30,7 @@ add_library(pairing
 )
 target_include_directories(pairing PUBLIC include)
 target_link_libraries(pairing PRIVATE tomlplusplus::tomlplusplus)
-target_compile_options(pairing PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(pairing PRIVATE ${PAIRING_WARNINGS})
 
 enable_testing()
 
@@ -37,7 +43,7 @@ add_executable(pairing_tests
 )
 target_link_libraries(pairing_tests PRIVATE pairing tomlplusplus::tomlplusplus)
 target_compile_definitions(pairing_tests PRIVATE PAIRING_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
-target_compile_options(pairing_tests PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(pairing_tests PRIVATE ${PAIRING_WARNINGS})
 
 add_test(NAME unit COMMAND pairing_tests unit)
 add_test(NAME cboe_manual
@@ -51,7 +57,7 @@ add_test(NAME exhaustive COMMAND pairing_tests exhaustive 1000)
 add_executable(pairing_bench bench/bench.cpp)
 target_include_directories(pairing_bench PRIVATE tests)
 target_link_libraries(pairing_bench PRIVATE pairing)
-target_compile_options(pairing_bench PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(pairing_bench PRIVATE ${PAIRING_WARNINGS})
 
 # HiGHS is a test-only oracle (spec §3.4): linked into this test binary, never into the library.
 find_package(highs 1.16 CONFIG)
@@ -60,7 +66,7 @@ if(highs_FOUND)
   target_link_libraries(pairing_highs_tests PRIVATE pairing highs::highs)
   target_link_libraries(pairing_bench PRIVATE highs::highs)
   target_compile_definitions(pairing_bench PRIVATE PAIRING_BENCH_HIGHS)
-  target_compile_options(pairing_highs_tests PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(pairing_highs_tests PRIVATE ${PAIRING_WARNINGS})
   # Phase 2 criteria (docs/plan.md): 1,000 portfolios of up to 40 series within 1% of HiGHS,
   # and five large ones of 50 to 200 series within 1% and 30 s each. HiGHS is slow on two of
   # the large ones (about 170 s), so that test takes about six minutes.

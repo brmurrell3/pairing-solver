@@ -32,7 +32,7 @@ jobs:
       # HiGHS is not installed, so the differential tests against it (about a minute)
       # are skipped; they run locally.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPAIRING_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build -j
@@ -49,3 +49,24 @@ jobs:
         run: |
           python3 tools/check_hardness.py --quick
           python3 tools/check_approx_expiry.py
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toml++
+        run: sudo apt-get update && sudo apt-get install -y libtomlplusplus-dev
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DPAIRING_WARNINGS_AS_ERRORS=ON
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -O1"
+
+      - name: Build
+        run: cmake --build build-asan -j
+
+      # About three minutes for solver and exhaustive on an M3 Max; the runner is slower.
+      - name: Test
+        run: ctest --test-dir build-asan -E highs --output-on-failure --timeout 1200
