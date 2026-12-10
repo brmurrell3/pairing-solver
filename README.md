@@ -22,7 +22,8 @@ model small. The rules encoded, with paragraph citations, are in
 [docs/rules.md](docs/rules.md); the model and solver design in [docs/spec.md](docs/spec.md);
 proofs, including when the problem is NP-hard and hard to approximate, in
 [docs/proofs.md](docs/proofs.md). The hardness reductions (Theorems 1 to 4, and the gap
-lemmas behind Corollary 6) are also machine-checked in Lean 4
+lemmas and pricing step of Corollary 6) and the "check only the strikes" fact are also
+machine-checked in Lean 4
 ([lean/README.md](lean/README.md)). The hardness results have not been independently
 reviewed, and whether they are new is not established.
 
